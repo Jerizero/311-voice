@@ -14,7 +14,7 @@
  * 4. Mapbox Geocoding API
  */
 
-import { fetchJson } from '../utils/http.js';
+import { fetchJson, isRecord } from '../utils/http.js';
 
 export interface NYCLocation {
   /** Original natural language input */
@@ -856,18 +856,18 @@ export function calculateMapClickPosition(
  * Based on Pelias geocoder format
  */
 interface GeoSearchFeature {
-  type?: string;
+  type: 'Feature';
   geometry: {
-    type?: string;
+    type: 'Point';
     coordinates: [number, number]; // [lng, lat]
   };
   properties: {
-    id?: string;
-    gid?: string;
+    id: string;
+    gid: string;
     layer?: string;
     source?: string;
-    source_id?: string;
-    name?: string;
+    source_id: string;
+    name: string;
     housenumber?: string;
     street?: string;
     postalcode?: string;
@@ -893,46 +893,23 @@ interface GeoSearchFeature {
 }
 
 function isGeoSearchFeature(entry: unknown): entry is GeoSearchFeature {
-  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
-    return false;
-  }
-  const obj = entry as Record<string, unknown>;
-
-  if (typeof obj.geometry !== 'object' || obj.geometry === null || Array.isArray(obj.geometry)) {
-    return false;
-  }
-  const coords = (obj.geometry as Record<string, unknown>).coordinates;
-  if (
-    !Array.isArray(coords) ||
-    coords.length !== 2 ||
-    typeof coords[0] !== 'number' ||
-    !Number.isFinite(coords[0]) ||
-    typeof coords[1] !== 'number' ||
-    !Number.isFinite(coords[1])
-  ) {
-    return false;
-  }
-
-  if (typeof obj.properties !== 'object' || obj.properties === null || Array.isArray(obj.properties)) {
-    return false;
-  }
-  const label = (obj.properties as Record<string, unknown>).label;
-  if (typeof label !== 'string' || label.trim().length === 0) {
-    return false;
-  }
-
-  return true;
+  if (!isRecord(entry) || !isRecord(entry.geometry) || !isRecord(entry.properties)) return false;
+  const coords = entry.geometry.coordinates;
+  const label = entry.properties.label;
+  return (
+    Array.isArray(coords) &&
+    coords.length === 2 &&
+    typeof coords[0] === 'number' && Number.isFinite(coords[0]) &&
+    typeof coords[1] === 'number' && Number.isFinite(coords[1]) &&
+    typeof label === 'string' && label.trim().length > 0
+  );
 }
 
 export function parseGeoSearchFeatures(data: unknown): GeoSearchFeature[] {
-  if (typeof data !== 'object' || data === null || Array.isArray(data)) {
-    throw new Error('NYC GeoSearch returned an invalid response: expected object');
-  }
-  const features = (data as Record<string, unknown>).features;
-  if (!Array.isArray(features)) {
+  if (!isRecord(data) || !Array.isArray(data.features)) {
     throw new Error('NYC GeoSearch returned an invalid response: features must be an array');
   }
-  return features.filter(isGeoSearchFeature);
+  return data.features.filter(isGeoSearchFeature);
 }
 
 /**
@@ -990,11 +967,6 @@ export async function queryNYCGeoSearch(query: string): Promise<GeocoderResult> 
         borough = boroughMap[props.borough];
       }
 
-      const confidence =
-        typeof props.confidence === 'number' && Number.isFinite(props.confidence)
-          ? props.confidence
-          : 0.5;
-
       return {
         originalInput: query,
         formattedAddress: props.label,
@@ -1003,7 +975,7 @@ export async function queryNYCGeoSearch(query: string): Promise<GeocoderResult> 
         borough,
         isStandardAddress: locationType === 'street_address',
         locationType,
-        confidence,
+        confidence: typeof props.confidence === 'number' && Number.isFinite(props.confidence) ? props.confidence : 0.5,
         context: `Source: ${props.source ?? 'unknown'}, Layer: ${props.layer ?? 'unknown'}`,
       };
     });
@@ -1061,11 +1033,6 @@ export async function queryNYCAutocomplete(partialQuery: string): Promise<Geocod
 
     const results: NYCLocation[] = features.map((feature) => {
       const [lng, lat] = feature.geometry.coordinates;
-      const confidence =
-        typeof feature.properties.confidence === 'number' &&
-        Number.isFinite(feature.properties.confidence)
-          ? feature.properties.confidence
-          : 0.5;
       return {
         originalInput: partialQuery,
         formattedAddress: feature.properties.label,
@@ -1073,7 +1040,7 @@ export async function queryNYCAutocomplete(partialQuery: string): Promise<Geocod
         longitude: lng,
         isStandardAddress: feature.properties.layer === 'address',
         locationType: feature.properties.layer === 'address' ? 'street_address' : 'unknown',
-        confidence,
+        confidence: typeof feature.properties.confidence === 'number' && Number.isFinite(feature.properties.confidence) ? feature.properties.confidence : 0.5,
       };
     });
 

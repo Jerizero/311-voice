@@ -8,7 +8,7 @@
  * just-filed request won't appear immediately.
  */
 
-import { fetchJson } from '../utils/http.js';
+import { fetchJson, isRecord } from '../utils/http.js';
 
 const DATASET_URL = 'https://data.cityofnewyork.us/resource/erm2-nwe9.json';
 
@@ -107,57 +107,36 @@ function haversineMeters(
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0;
-}
-
-function optionalString(value: unknown): string | undefined {
-  return typeof value === 'string' ? value : undefined;
-}
-
-function optionalCoordString(value: unknown): string | undefined {
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number') return String(value);
-  return undefined;
-}
+const isNonEmpty = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
+const optStr = (v: unknown) => (typeof v === 'string' ? v : undefined);
+const optCoord = (v: unknown) =>
+  typeof v === 'string' ? v : typeof v === 'number' ? String(v) : undefined;
 
 function parseCoordinate(raw: string | undefined, min: number, max: number): number | undefined {
-  if (raw === undefined || raw.trim() === '') return undefined;
+  if (!raw || raw.trim() === '') return undefined;
   const value = Number(raw);
-  if (!Number.isFinite(value) || value < min || value > max) return undefined;
-  return value;
+  return Number.isFinite(value) && value >= min && value <= max ? value : undefined;
 }
 
 export function parseSocrataRows(data: unknown): SocrataRow[] {
   if (!Array.isArray(data)) {
     throw new Error('NYC Open Data returned an unexpected non-array response');
   }
-
   const rows: SocrataRow[] = [];
-  for (const item of data) {
-    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
-      continue;
-    }
-    const r = item as Record<string, unknown>;
-    if (
-      !isNonEmptyString(r.unique_key) ||
-      !isNonEmptyString(r.created_date) ||
-      !isNonEmptyString(r.complaint_type) ||
-      !isNonEmptyString(r.status)
-    ) {
-      continue;
-    }
+  for (const r of data) {
+    if (!isRecord(r) || !isNonEmpty(r.unique_key) || !isNonEmpty(r.created_date) ||
+        !isNonEmpty(r.complaint_type) || !isNonEmpty(r.status)) continue;
     rows.push({
       unique_key: r.unique_key,
       created_date: r.created_date,
       complaint_type: r.complaint_type,
       status: r.status,
-      descriptor: optionalString(r.descriptor),
-      agency: optionalString(r.agency),
-      resolution_description: optionalString(r.resolution_description),
-      incident_address: optionalString(r.incident_address),
-      latitude: optionalCoordString(r.latitude),
-      longitude: optionalCoordString(r.longitude),
+      descriptor: optStr(r.descriptor),
+      agency: optStr(r.agency),
+      resolution_description: optStr(r.resolution_description),
+      incident_address: optStr(r.incident_address),
+      latitude: optCoord(r.latitude),
+      longitude: optCoord(r.longitude),
     });
   }
   return rows;

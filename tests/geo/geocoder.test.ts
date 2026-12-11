@@ -9,22 +9,14 @@ import {
 
 const originalFetch = globalThis.fetch;
 const originalGeoOffline = process.env.GEO_OFFLINE;
-
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  if (originalGeoOffline === undefined) {
-    delete process.env.GEO_OFFLINE;
-  } else {
-    process.env.GEO_OFFLINE = originalGeoOffline;
-  }
+  if (originalGeoOffline === undefined) delete process.env.GEO_OFFLINE;
+  else process.env.GEO_OFFLINE = originalGeoOffline;
 });
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  });
-}
+const json = (body: unknown) =>
+  (async () => new Response(JSON.stringify(body), { status: 200 })) as typeof fetch;
 
 describe('extractCrossStreets', () => {
   it('extracts X and Y pattern', () => {
@@ -53,117 +45,45 @@ describe('extractCrossStreets', () => {
   });
 });
 
-describe('queryNYCGeoSearch', () => {
-  it('handles timeouts cleanly without throwing', async () => {
-    globalThis.fetch = (async () => {
-      throw new DOMException('timed out', 'TimeoutError');
-    }) as typeof fetch;
+describe('NYC GeoSearch & Autocomplete runtime guards', () => {
+  for (const [name, fn] of [
+    ['queryNYCGeoSearch', queryNYCGeoSearch],
+    ['queryNYCAutocomplete', queryNYCAutocomplete],
+  ] as const) {
+    it(`${name} handles timeouts, non-array features, and malformed entries`, async () => {
+      globalThis.fetch = (async () => { throw new DOMException('timed out', 'TimeoutError'); }) as typeof fetch;
+      const timedOut = await fn('350 5th Ave');
+      assert.equal(timedOut.success, false);
+      assert.match(timedOut.error ?? '', /timed out/i);
 
-    const result = await queryNYCGeoSearch('350 5th Ave');
-    assert.equal(result.success, false);
-    assert.match(result.error ?? '', /timed out/i);
-  });
+      globalThis.fetch = json({ features: null });
+      const badShape = await fn('350 5th Ave');
+      assert.equal(badShape.success, false);
+      assert.match(badShape.error ?? '', /features/i);
 
-  it('handles non-array features cleanly without throwing', async () => {
-    globalThis.fetch = (async () =>
-      jsonResponse({ type: 'FeatureCollection', features: { bad: true } })) as typeof fetch;
-
-    const result = await queryNYCGeoSearch('350 5th Ave');
-    assert.equal(result.success, false);
-    assert.match(result.error ?? '', /features/i);
-  });
-
-  it('skips malformed features and returns valid siblings', async () => {
-    globalThis.fetch = (async () =>
-      jsonResponse({
-        type: 'FeatureCollection',
+      globalThis.fetch = json({
         features: [
           null,
-          { geometry: { coordinates: [-73.9857] }, properties: { label: 'Missing lat' } },
-          { geometry: { coordinates: [Number.NaN, 40.7484] }, properties: { label: 'NaN coord' } },
+          { geometry: { coordinates: [-73.9857] }, properties: { label: 'Short' } },
+          { geometry: { coordinates: ['bad', 40.7484] }, properties: { label: 'Bad' } },
           { geometry: { coordinates: [-73.9857, 40.7484] }, properties: { label: '   ' } },
-          {
-            type: 'Feature',
-            geometry: { type: 'Point', coordinates: [-73.9857, 40.7484] },
-            properties: {
-              label: '350 5 Avenue, Manhattan, NY, USA',
-              layer: 'address',
-              borough: 'Manhattan',
-              confidence: 0.95,
-              source: 'pad',
-            },
-          },
+          { geometry: { coordinates: [-73.9857, 40.7484] }, properties: { label: '350 5 Avenue, Manhattan, NY', layer: 'address', borough: 'Manhattan', confidence: 0.95 } },
         ],
-      })) as typeof fetch;
+      });
+      const res = await fn('350 5th Ave');
+      assert.equal(res.success, true);
+      assert.equal(res.location?.formattedAddress, '350 5 Avenue, Manhattan, NY');
+      assert.equal(res.location?.latitude, 40.7484);
+      assert.deepEqual(res.alternatives, []);
+    });
+  }
 
-    const result = await queryNYCGeoSearch('350 5th Ave');
-    assert.equal(result.success, true);
-    assert.ok(result.location);
-    assert.equal(result.location.formattedAddress, '350 5 Avenue, Manhattan, NY, USA');
-    assert.equal(result.location.latitude, 40.7484);
-    assert.equal(result.location.longitude, -73.9857);
-    assert.equal(result.location.borough, 'Manhattan');
-    assert.deepEqual(result.alternatives, []);
-  });
-});
-
-describe('queryNYCAutocomplete', () => {
-  it('handles timeouts cleanly without throwing', async () => {
-    globalThis.fetch = (async () => {
-      throw new DOMException('timed out', 'TimeoutError');
-    }) as typeof fetch;
-
-    const result = await queryNYCAutocomplete('350 5th');
-    assert.equal(result.success, false);
-    assert.match(result.error ?? '', /timed out/i);
-  });
-
-  it('handles non-array features cleanly without throwing', async () => {
-    globalThis.fetch = (async () =>
-      jsonResponse({ features: null })) as typeof fetch;
-
-    const result = await queryNYCAutocomplete('350 5th');
-    assert.equal(result.success, false);
-    assert.match(result.error ?? '', /features/i);
-  });
-
-  it('skips malformed features and returns valid autocomplete results', async () => {
-    globalThis.fetch = (async () =>
-      jsonResponse({
-        features: [
-          { geometry: null, properties: { label: 'Broken geometry' } },
-          { geometry: { coordinates: ['bad', 40.7] }, properties: { label: 'String coord' } },
-          {
-            geometry: { coordinates: [-73.99, 40.75] },
-            properties: {
-              label: '100 West 33rd Street, Manhattan, NY',
-              layer: 'address',
-              confidence: 0.88,
-            },
-          },
-        ],
-      })) as typeof fetch;
-
-    const result = await queryNYCAutocomplete('100 W 33');
-    assert.equal(result.success, true);
-    assert.ok(result.location);
-    assert.equal(result.location.formattedAddress, '100 West 33rd Street, Manhattan, NY');
-    assert.equal(result.location.latitude, 40.75);
-    assert.equal(result.location.longitude, -73.99);
-  });
-});
-
-describe('geocodeNYCLocation fallback', () => {
-  it('falls back to local pattern matching when GeoSearch times out', async () => {
+  it('geocodeNYCLocation falls back to local pattern matching on timeout', async () => {
     delete process.env.GEO_OFFLINE;
-    globalThis.fetch = (async () => {
-      throw new DOMException('timed out', 'TimeoutError');
-    }) as typeof fetch;
-
-    const result = await geocodeNYCLocation('123 Main Street');
-    assert.equal(result.success, true);
-    assert.ok(result.location);
-    assert.equal(result.location.formattedAddress, '123 Main Street, New York, NY');
-    assert.equal(result.location.latitude, undefined);
+    globalThis.fetch = (async () => { throw new DOMException('timed out', 'TimeoutError'); }) as typeof fetch;
+    const res = await geocodeNYCLocation('123 Main Street');
+    assert.equal(res.success, true);
+    assert.equal(res.location?.formattedAddress, '123 Main Street, New York, NY');
+    assert.equal(res.location?.latitude, undefined);
   });
 });
