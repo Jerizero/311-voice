@@ -32,14 +32,8 @@ describe('promptLabel', () => {
   });
 
   it('falls back to a bare prompt for unknown or prototype complaint types', () => {
-    assert.equal(
-      promptLabel({ ...base, currentComplaint: { type: 'constructor' as unknown as 'pothole' } }),
-      '> '
-    );
-    assert.equal(
-      promptLabel({ ...base, currentComplaint: { type: 'unknown-type' as unknown as 'pothole' } }),
-      '> '
-    );
+    assert.equal(promptLabel({ ...base, currentComplaint: { type: 'constructor' as unknown as 'pothole' } }), '> ');
+    assert.equal(promptLabel({ ...base, currentComplaint: { type: 'unknown-type' as unknown as 'pothole' } }), '> ');
   });
 });
 

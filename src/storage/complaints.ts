@@ -41,16 +41,12 @@ export function createComplaint(
   type: ComplaintType,
   fields: Record<string, string | boolean | null>
 ): ComplaintData {
-  if (!isValidComplaintType(type)) {
-    throw new Error(`Invalid complaint type: ${String(type)}`);
-  }
-  const validatedFields = validateStorageFields(fields);
-
+  if (!isValidComplaintType(type)) throw new Error(`Invalid complaint type: ${String(type)}`);
   const stmt = getDb().prepare(`
     INSERT INTO complaints (type, status, fields)
     VALUES (?, 'draft', ?)
   `);
-  const result = stmt.run(type, JSON.stringify(validatedFields));
+  const result = stmt.run(type, JSON.stringify(validateStorageFields(fields)));
 
   return getComplaint(result.lastInsertRowid as number)!;
 }
@@ -84,9 +80,8 @@ export function updateComplaint(
     values.push(updates.status);
   }
   if (updates.fields !== undefined) {
-    const validatedFields = validateStorageFields(updates.fields);
     sets.push('fields = ?');
-    values.push(JSON.stringify(validatedFields));
+    values.push(JSON.stringify(validateStorageFields(updates.fields)));
   }
   if (updates.confirmationNumber !== undefined) {
     sets.push('confirmation_number = ?');

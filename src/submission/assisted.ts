@@ -43,16 +43,9 @@ export interface HandoffPacket {
   fields: HandoffField[];
 }
 
-/** Format a primitive field value for handoff output, rejecting non-primitives and empty strings. */
 function formatPrimitiveFieldValue(value: unknown): string | null {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : null;
-  }
-  if (typeof value === 'boolean') {
-    return String(value);
-  }
-  return null;
+  if (typeof value === 'string') return value.trim() || null;
+  return typeof value === 'boolean' ? String(value) : null;
 }
 
 /** Pull the incident-location string out of a complaint's fields, if present. */

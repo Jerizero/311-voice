@@ -11,11 +11,7 @@ import {
   buildExtractionPrompt,
   buildConfirmationSummary,
 } from './prompts.js';
-import {
-  hasAllRequiredTemplateFields,
-  mergeValidatedFields,
-  validateClassificationResponse,
-} from './validation.js';
+import { hasAllRequiredTemplateFields, mergeValidatedFields, validateClassificationResponse } from './validation.js';
 import { createComplaint, updateComplaint, listComplaints } from '../storage/complaints.js';
 import { prepareHandoff, openInBrowser, formatHandoff, extractLocationValue } from '../submission/assisted.js';
 import { findCandidates, getStatusByUniqueKey, type TrackedSR } from '../tracking/nyc-opendata.js';
@@ -306,9 +302,7 @@ export class ConversationManager {
 
     const lines = ['Your recent complaints:\n'];
     for (const c of complaints) {
-      const displayName = isValidComplaintType(c.type)
-        ? getTemplate(c.type).displayName
-        : `Unknown (${String(c.type)})`;
+      const displayName = isValidComplaintType(c.type) ? getTemplate(c.type).displayName : `Unknown (${String(c.type)})`;
       const date = c.createdAt.toLocaleDateString();
       lines.push(`#${c.id} - ${displayName} - ${this.statusLabel(c)} (${date})`);
       if (c.confirmationNumber) {
@@ -338,9 +332,7 @@ export class ConversationManager {
 
     const lines: string[] = ['Checking NYC Open Data...\n'];
     for (const c of filed) {
-      const displayName = isValidComplaintType(c.type)
-        ? getTemplate(c.type).displayName
-        : `Unknown (${String(c.type)})`;
+      const displayName = isValidComplaintType(c.type) ? getTemplate(c.type).displayName : `Unknown (${String(c.type)})`;
       const label = `#${c.id} ${displayName}${c.confirmationNumber ? ` (SR ${c.confirmationNumber})` : ''}`;
 
       try {
