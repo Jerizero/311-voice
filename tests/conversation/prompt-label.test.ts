@@ -30,6 +30,17 @@ describe('promptLabel', () => {
     const state = { ...base, currentComplaint: { type: 'pothole' as const }, awaitingSubmissionNumber: true, pendingComplaintId: 1 };
     assert.equal(promptLabel(state), 'SR number, or skip> ');
   });
+
+  it('falls back to a bare prompt for unknown or prototype complaint types', () => {
+    assert.equal(
+      promptLabel({ ...base, currentComplaint: { type: 'constructor' as unknown as 'pothole' } }),
+      '> '
+    );
+    assert.equal(
+      promptLabel({ ...base, currentComplaint: { type: 'unknown-type' as unknown as 'pothole' } }),
+      '> '
+    );
+  });
 });
 
 describe('promptLabel with a real conversation', () => {

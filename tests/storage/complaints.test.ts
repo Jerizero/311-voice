@@ -39,4 +39,36 @@ describe('complaints storage', () => {
     assert.equal(fetched.fields.hasIssue, true);
     assert.equal(fetched.fields.notes, null);
   });
+
+  it('rejects invalid complaint types in createComplaint', () => {
+    assert.throws(
+      () => createComplaint('constructor' as unknown as 'snow-ice', { address: '123 Main St' }),
+      /Invalid complaint type/
+    );
+    assert.throws(
+      () => createComplaint('unknown-type' as unknown as 'snow-ice', { address: '123 Main St' }),
+      /Invalid complaint type/
+    );
+  });
+
+  it('rejects non-primitive field values and dangerous keys in createComplaint and updateComplaint', () => {
+    assert.throws(
+      () => createComplaint('snow-ice', { address: { nested: true } as unknown as string }),
+      /expected string, boolean, or null/
+    );
+    assert.throws(
+      () => createComplaint('snow-ice', { address: ['123 Main St'] as unknown as string }),
+      /expected string, boolean, or null/
+    );
+    assert.throws(
+      () => createComplaint('snow-ice', JSON.parse('{"__proto__":{"x":1}}')),
+      /Invalid complaint field name/
+    );
+
+    const c = createComplaint('snow-ice', { address: '123 Main St', locationType: 'Sidewalk' });
+    assert.throws(
+      () => updateComplaint(c.id!, { fields: { address: { bad: 1 } as unknown as string } }),
+      /expected string, boolean, or null/
+    );
+  });
 });

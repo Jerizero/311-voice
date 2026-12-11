@@ -1,5 +1,7 @@
 import { getDb } from './db.js';
 import type { ComplaintData, ComplaintType, ComplaintStatus } from '../complaints/types.js';
+import { isValidComplaintType } from '../complaints/templates/index.js';
+import { validateStorageFields } from '../conversation/validation.js';
 
 interface DbComplaint {
   id: number;
@@ -39,11 +41,16 @@ export function createComplaint(
   type: ComplaintType,
   fields: Record<string, string | boolean | null>
 ): ComplaintData {
+  if (!isValidComplaintType(type)) {
+    throw new Error(`Invalid complaint type: ${String(type)}`);
+  }
+  const validatedFields = validateStorageFields(fields);
+
   const stmt = getDb().prepare(`
     INSERT INTO complaints (type, status, fields)
     VALUES (?, 'draft', ?)
   `);
-  const result = stmt.run(type, JSON.stringify(fields));
+  const result = stmt.run(type, JSON.stringify(validatedFields));
 
   return getComplaint(result.lastInsertRowid as number)!;
 }
@@ -77,8 +84,9 @@ export function updateComplaint(
     values.push(updates.status);
   }
   if (updates.fields !== undefined) {
+    const validatedFields = validateStorageFields(updates.fields);
     sets.push('fields = ?');
-    values.push(JSON.stringify(updates.fields));
+    values.push(JSON.stringify(validatedFields));
   }
   if (updates.confirmationNumber !== undefined) {
     sets.push('confirmation_number = ?');
