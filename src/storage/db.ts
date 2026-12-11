@@ -1,7 +1,11 @@
 import Database, { type Database as DatabaseType } from 'better-sqlite3';
 import { join } from 'path';
-import { existsSync, mkdirSync } from 'fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'fs';
 import { homedir } from 'os';
+
+const DIR_MODE = 0o700;
+const FILE_MODE = 0o600;
+const SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'] as const;
 
 let db: DatabaseType | null = null;
 let dbPath: string | null = null;
@@ -55,18 +59,42 @@ function runSchema(database: DatabaseType): void {
   }
 }
 
+function restrictDirPermissions(dirPath: string): void {
+  if (process.platform === 'win32') return;
+  chmodSync(dirPath, DIR_MODE);
+}
+
+function ensureSecureDbFile(filePath: string): void {
+  if (process.platform === 'win32' || !filePath || filePath === ':memory:') return;
+  if (!existsSync(filePath)) {
+    closeSync(openSync(filePath, 'a', FILE_MODE));
+  }
+}
+
+function restrictDbPermissions(filePath: string): void {
+  if (process.platform === 'win32' || !filePath || filePath === ':memory:') return;
+  for (const target of [filePath, ...SIDECAR_SUFFIXES.map(suffix => `${filePath}${suffix}`)]) {
+    if (existsSync(target)) {
+      chmodSync(target, FILE_MODE);
+    }
+  }
+}
+
 /** Get the database instance, creating it lazily if needed */
 export function getDb(): DatabaseType {
   if (!db) {
     if (!dbPath) {
       const dataDir = join(homedir(), '.311-voice');
       if (!existsSync(dataDir)) {
-        mkdirSync(dataDir, { recursive: true });
+        mkdirSync(dataDir, { recursive: true, mode: DIR_MODE });
       }
+      restrictDirPermissions(dataDir);
       dbPath = join(dataDir, 'complaints.db');
     }
+    ensureSecureDbFile(dbPath);
     db = new Database(dbPath);
     runSchema(db);
+    restrictDbPermissions(dbPath);
   }
   return db;
 }
