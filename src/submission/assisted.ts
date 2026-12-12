@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
 import type { ComplaintType } from '../complaints/types.js';
 import { getTemplate } from '../complaints/templates/index.js';
+import { isPlainObject } from '../conversation/validation.js';
 import { geocodeNYCLocation } from '../geo/nyc-geocoder.js';
 import { isNonTraditionalAddress } from './portal-helpers.js';
 import { PORTAL_URLS } from './selectors.js';
@@ -44,8 +45,14 @@ export interface HandoffPacket {
   fields: HandoffField[];
 }
 
+function formatPrimitiveFieldValue(value: unknown): string | null {
+  if (typeof value === 'string') return value.trim() || null;
+  return typeof value === 'boolean' ? String(value) : null;
+}
+
 /** Pull the incident-location string out of a complaint's fields, if present. */
 export function extractLocationValue(fields: Record<string, string | boolean | null>): string | null {
+  if (!isPlainObject(fields)) return null;
   for (const key of LOCATION_FIELD_KEYS) {
     const v = fields[key];
     if (typeof v === 'string' && v.trim()) return v.trim();
@@ -66,9 +73,9 @@ function buildDescription(
   const detailParts: string[] = [];
   for (const f of [...template.requiredFields, ...template.optionalFields]) {
     if (LOCATION_FIELD_KEYS.includes(f.name)) continue;
-    const v = fields[f.name];
-    if (v !== undefined && v !== null && String(v).trim() !== '') {
-      detailParts.push(`${f.label}: ${v}`);
+    const formatted = formatPrimitiveFieldValue(fields[f.name]);
+    if (formatted !== null) {
+      detailParts.push(`${f.label}: ${formatted}`);
     }
   }
   if (detailParts.length > 0) desc += ' ' + detailParts.join('. ') + '.';
@@ -123,9 +130,9 @@ export async function prepareHandoff(
 
   const fieldSummary: HandoffField[] = [];
   for (const f of [...template.requiredFields, ...template.optionalFields]) {
-    const v = fields[f.name];
-    if (v !== undefined && v !== null && String(v).trim() !== '') {
-      fieldSummary.push({ label: f.label, value: String(v) });
+    const formatted = formatPrimitiveFieldValue(fields[f.name]);
+    if (formatted !== null) {
+      fieldSummary.push({ label: f.label, value: formatted });
     }
   }
 

@@ -4,13 +4,14 @@ import type {
   ConversationState,
   ConversationMessage,
 } from '../complaints/types.js';
-import { getTemplate, getAllTemplates } from '../complaints/templates/index.js';
+import { getTemplate, getAllTemplates, isValidComplaintType } from '../complaints/templates/index.js';
 import {
   buildClassificationPrompt,
   buildFollowUpPrompt,
   buildExtractionPrompt,
   buildConfirmationSummary,
 } from './prompts.js';
+import { hasAllRequiredTemplateFields, mergeValidatedFields, validateClassificationResponse } from './validation.js';
 import { createComplaint, updateComplaint, listComplaints } from '../storage/complaints.js';
 import { prepareHandoff, openInBrowser, formatHandoff, extractLocationValue } from '../submission/assisted.js';
 import { findCandidates, getStatusByUniqueKey, type TrackedSR } from '../tracking/nyc-opendata.js';
@@ -96,38 +97,31 @@ export class ConversationManager {
     const prompt = buildClassificationPrompt(userMessage, this.state.messages);
     const responseText = await this.generate(prompt);
 
-    const parsed = parseJsonResponse<{
-      complaintType?: ComplaintType | null;
-      confidence?: number;
-      extractedFields?: Record<string, string>;
-      needsClarification?: boolean;
-      clarificationQuestion?: string;
-      intent?: 'history' | 'cancel';
-      query?: string;
-    }>(responseText);
+    const rawParsed = parseJsonResponse<unknown>(responseText);
+    const parsed = rawParsed !== null ? validateClassificationResponse(rawParsed) : null;
 
     if (!parsed) {
       return "I couldn't understand that. Could you describe what you'd like to report?";
     }
 
-    if (parsed.intent === 'history') {
-      return this.handleHistoryQuery(parsed.query || '');
+    if (parsed.kind === 'history') {
+      return this.handleHistoryQuery(parsed.query);
     }
 
-    if (parsed.intent === 'cancel') {
+    if (parsed.kind === 'cancel') {
       this.reset();
       return 'Okay, cancelled. What would you like to do?';
     }
 
-    if (parsed.needsClarification && parsed.clarificationQuestion) {
+    if (parsed.kind === 'clarification') {
       const clarification = parsed.clarificationQuestion;
       this.state.messages.push({ role: 'assistant', content: clarification });
       return clarification;
     }
 
-    if (parsed.complaintType && parsed.confidence && parsed.confidence > 0.5) {
+    if (parsed.kind === 'complaint' && parsed.confidence > 0.5) {
       this.state.currentComplaint = { type: parsed.complaintType };
-      this.state.gatheredFields = parsed.extractedFields || {};
+      this.state.gatheredFields = { ...parsed.extractedFields };
 
       if (this.hasAllRequiredFields()) {
         return this.showConfirmation();
@@ -145,7 +139,12 @@ export class ConversationManager {
   }
 
   private async continueGathering(userMessage: string): Promise<string> {
-    const template = getTemplate(this.state.currentComplaint!.type as ComplaintType);
+    const currentType = this.state.currentComplaint?.type;
+    if (!isValidComplaintType(currentType)) {
+      this.reset();
+      return "I couldn't recognize the current complaint type, so I reset the session. What would you like to report?";
+    }
+    const template = getTemplate(currentType);
 
     const lower = userMessage.toLowerCase();
     if (lower === 'cancel' || lower === 'nevermind' || lower === 'never mind') {
@@ -156,9 +155,9 @@ export class ConversationManager {
     const extractPrompt = buildExtractionPrompt(template, userMessage, this.state.gatheredFields);
     const responseText = await this.generate(extractPrompt);
 
-    const extracted = parseJsonResponse<Record<string, string>>(responseText);
-    if (extracted) {
-      Object.assign(this.state.gatheredFields, extracted);
+    const extracted = parseJsonResponse<unknown>(responseText);
+    if (extracted !== null) {
+      this.state.gatheredFields = mergeValidatedFields(this.state.gatheredFields, template, extracted);
     }
 
     if (this.hasAllRequiredFields()) {
@@ -171,12 +170,11 @@ export class ConversationManager {
   }
 
   private hasAllRequiredFields(): boolean {
-    if (!this.state.currentComplaint?.type) return false;
+    const type = this.state.currentComplaint?.type;
+    if (!isValidComplaintType(type)) return false;
 
-    const template = getTemplate(this.state.currentComplaint.type as ComplaintType);
-    return template.requiredFields.every(
-      (f) => this.state.gatheredFields[f.name] !== undefined && this.state.gatheredFields[f.name] !== null
-    );
+    const template = getTemplate(type);
+    return hasAllRequiredTemplateFields(template, this.state.gatheredFields);
   }
 
   private async generateFollowUp(): Promise<string> {
@@ -304,9 +302,9 @@ export class ConversationManager {
 
     const lines = ['Your recent complaints:\n'];
     for (const c of complaints) {
-      const template = getTemplate(c.type);
+      const displayName = isValidComplaintType(c.type) ? getTemplate(c.type).displayName : `Unknown (${String(c.type)})`;
       const date = c.createdAt.toLocaleDateString();
-      lines.push(`#${c.id} - ${template.displayName} - ${this.statusLabel(c)} (${date})`);
+      lines.push(`#${c.id} - ${displayName} - ${this.statusLabel(c)} (${date})`);
       if (c.confirmationNumber) {
         lines.push(`   SR: ${c.confirmationNumber}`);
       }
@@ -334,8 +332,8 @@ export class ConversationManager {
 
     const lines: string[] = ['Checking NYC Open Data...\n'];
     for (const c of filed) {
-      const template = getTemplate(c.type);
-      const label = `#${c.id} ${template.displayName}${c.confirmationNumber ? ` (SR ${c.confirmationNumber})` : ''}`;
+      const displayName = isValidComplaintType(c.type) ? getTemplate(c.type).displayName : `Unknown (${String(c.type)})`;
+      const label = `#${c.id} ${displayName}${c.confirmationNumber ? ` (SR ${c.confirmationNumber})` : ''}`;
 
       try {
         // Already linked to a dataset record: just refresh it.
