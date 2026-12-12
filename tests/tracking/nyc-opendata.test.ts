@@ -40,7 +40,7 @@ describe('escapeSoqlString', () => {
 describe('findCandidates', () => {
   const filedAfter = new Date('2026-03-01T12:00:00.000Z');
 
-  it('normalizes and includes valid NYC boroughs in $where', async () => {
+  it('normalizes and includes valid NYC boroughs and common aliases in $where', async () => {
     const { calls } = stubFetch([]);
 
     await findCandidates({
@@ -51,8 +51,12 @@ describe('findCandidates', () => {
       borough: 'Staten Island',
       filedAfter,
     });
+    await findCandidates({
+      borough: 'The Bronx',
+      filedAfter,
+    });
 
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
     assert.equal(
       calls[0].searchParams.get('$where'),
       "created_date between '2026-03-01T12:00:00' and '2026-03-04T12:00:00' and borough='MANHATTAN'"
@@ -61,28 +65,48 @@ describe('findCandidates', () => {
       calls[1].searchParams.get('$where'),
       "created_date between '2026-03-01T12:00:00' and '2026-03-04T12:00:00' and borough='STATEN ISLAND'"
     );
+    assert.equal(
+      calls[2].searchParams.get('$where'),
+      "created_date between '2026-03-01T12:00:00' and '2026-03-04T12:00:00' and borough='BRONX'"
+    );
   });
 
-  it('omits borough filter when borough contains a single-quote injection payload', async () => {
+  it('returns empty array without calling fetch when borough contains a single-quote injection payload', async () => {
     const { calls } = stubFetch([]);
 
-    await findCandidates({
+    const result = await findCandidates({
       borough: "MANHATTAN' or '1'='1",
       filedAfter,
     });
 
-    assert.equal(calls.length, 1);
-    const where = calls[0].searchParams.get('$where') ?? '';
-    assert.ok(!where.includes('borough='), `expected no borough clause, got: ${where}`);
-    assert.ok(!where.includes("or '1'='1"), `expected injection payload to be excluded, got: ${where}`);
-    assert.match(where, /^created_date between '2026-03-01T12:00:00' and '2026-03-04T12:00:00'$/);
+    assert.deepEqual(result, []);
+    assert.equal(calls.length, 0);
   });
 
-  it('omits borough filter for unknown or blank boroughs while keeping date and cross-street filters', async () => {
+  it('returns empty array without calling fetch for unrecognized non-blank boroughs', async () => {
+    const { calls } = stubFetch([]);
+
+    for (const borough of ['NEW JERSEY', 'Brookyln', 'New York', 'Staten Is.']) {
+      const result = await findCandidates({
+        borough,
+        crossStreets: { street1: 'Broadway', street2: '42nd St' },
+        filedAfter,
+      });
+      assert.deepEqual(result, []);
+    }
+
+    assert.equal(calls.length, 0);
+  });
+
+  it('omits borough filter only when borough is missing or blank while keeping date and cross-street filters', async () => {
     const { calls } = stubFetch([]);
 
     await findCandidates({
-      borough: 'NEW JERSEY',
+      crossStreets: { street1: 'Broadway', street2: '42nd St' },
+      filedAfter,
+    });
+    await findCandidates({
+      borough: '',
       crossStreets: { street1: 'Broadway', street2: '42nd St' },
       filedAfter,
     });
@@ -91,13 +115,52 @@ describe('findCandidates', () => {
       filedAfter,
     });
 
+    assert.equal(calls.length, 3);
+    for (const call of calls) {
+      const where = call.searchParams.get('$where') ?? '';
+      assert.ok(!where.includes('borough='), `expected no borough clause, got: ${where}`);
+    }
+    assert.ok(
+      (calls[0].searchParams.get('$where') ?? '').includes("'%BROADWAY%'"),
+      'expected cross-street clause when borough is omitted'
+    );
+    assert.ok(
+      (calls[1].searchParams.get('$where') ?? '').includes("'%BROADWAY%'"),
+      'expected cross-street clause when borough is empty'
+    );
+  });
+
+  it('sanitizes single quotes in cross-street names so they cannot inject SoQL', async () => {
+    const { calls } = stubFetch([]);
+
+    await findCandidates({
+      borough: 'Brooklyn',
+      crossStreets: {
+        street1: "St. John's Pl",
+        street2: "O'Connor Ave",
+      },
+      filedAfter,
+    });
+    await findCandidates({
+      borough: 'Manhattan',
+      crossStreets: {
+        street1: "Broadway' or '1'='1",
+        street2: "42nd' or 'x'='x",
+      },
+      filedAfter,
+    });
+
     assert.equal(calls.length, 2);
+
     const firstWhere = calls[0].searchParams.get('$where') ?? '';
-    assert.ok(!firstWhere.includes('borough='), `expected no borough clause, got: ${firstWhere}`);
-    assert.ok(firstWhere.includes("'%BROADWAY%'"), `expected cross-street clause, got: ${firstWhere}`);
+    assert.ok(firstWhere.includes("borough='BROOKLYN'"), `expected borough clause, got: ${firstWhere}`);
+    assert.ok(firstWhere.includes("'%JOHN%'"), `expected sanitized street1 token, got: ${firstWhere}`);
+    assert.ok(firstWhere.includes("'%CONNOR%'"), `expected sanitized street2 token, got: ${firstWhere}`);
 
     const secondWhere = calls[1].searchParams.get('$where') ?? '';
-    assert.ok(!secondWhere.includes('borough='), `expected no borough clause, got: ${secondWhere}`);
+    assert.ok(!secondWhere.includes("or '1'='1"), `expected injection payload to be stripped, got: ${secondWhere}`);
+    assert.ok(!secondWhere.includes("or 'x'='x"), `expected injection payload to be stripped, got: ${secondWhere}`);
+    assert.ok(secondWhere.includes("'%42%'"), `expected sanitized numeric token, got: ${secondWhere}`);
   });
 });
 

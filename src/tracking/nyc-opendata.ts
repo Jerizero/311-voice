@@ -18,6 +18,10 @@ const VALID_BOROUGHS = new Set([
   'STATEN ISLAND',
 ]);
 
+const BOROUGH_ALIASES: Record<string, string> = {
+  'THE BRONX': 'BRONX',
+};
+
 const UNIQUE_KEY_RE = /^\d+$/;
 
 /** Escape a string literal for inclusion inside single-quoted SoQL strings. */
@@ -94,8 +98,9 @@ function crossStreetWhere(cs: { street1: string; street2: string }): string | nu
   const t2 = distinctiveStreetToken(cs.street2);
   if (!t1 || !t2) return null;
   const cols = ['intersection_street_1', 'intersection_street_2', 'cross_street_1', 'cross_street_2', 'street_name'];
-  // Tokens are alphanumeric only (stripped above), so they are safe to inline.
-  const clauseFor = (tok: string) => '(' + cols.map((c) => `upper(${c}) like '%${tok}%'`).join(' or ') + ')';
+  // Tokens are alphanumeric only (stripped above), and escaped as defense-in-depth.
+  const clauseFor = (tok: string) =>
+    '(' + cols.map((c) => `upper(${c}) like '%${escapeSoqlString(tok)}%'`).join(' or ') + ')';
   return `${clauseFor(t1)} and ${clauseFor(t2)}`;
 }
 
@@ -163,10 +168,15 @@ export async function findCandidates(opts: FindCandidatesOptions): Promise<Track
   const whereParts = [
     `created_date between '${toFloatingTimestamp(start)}' and '${toFloatingTimestamp(end)}'`,
   ];
-  if (opts.borough) {
-    const normalizedBorough = opts.borough.trim().toUpperCase();
-    if (VALID_BOROUGHS.has(normalizedBorough)) {
-      whereParts.push(`borough='${escapeSoqlString(normalizedBorough)}'`);
+  if (opts.borough !== undefined) {
+    const trimmed = opts.borough.trim();
+    if (trimmed.length > 0) {
+      const normalized = trimmed.toUpperCase().replace(/\s+/g, ' ');
+      const canonical = BOROUGH_ALIASES[normalized] ?? normalized;
+      if (!VALID_BOROUGHS.has(canonical)) {
+        return [];
+      }
+      whereParts.push(`borough='${escapeSoqlString(canonical)}'`);
     }
   }
   if (opts.crossStreets) {
