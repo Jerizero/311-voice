@@ -78,14 +78,14 @@ describe('ConversationManager', () => {
     await mgr.processMessage('submit');
     assert.ok(mgr.getState().awaitingSubmissionNumber);
 
-    const response = await mgr.processMessage('311-27497400');
-    assert.ok(response.includes('311-27497400'), `got: ${response}`);
+    const response = await mgr.processMessage('311-00000001');
+    assert.ok(response.includes('311-00000001'), `got: ${response}`);
     assert.equal(mgr.getState().awaitingSubmissionNumber, false);
     assert.equal(mgr.getState().currentComplaint, null);
 
     const filed = listComplaints({ status: 'submitted' });
     assert.equal(filed.length, 1);
-    assert.equal(filed[0].confirmationNumber, '311-27497400');
+    assert.equal(filed[0].confirmationNumber, '311-00000001');
   });
 
   it('skip after handoff keeps the complaint as a draft', async () => {
