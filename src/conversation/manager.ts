@@ -1,4 +1,4 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { GoogleGenAI } from '@google/genai';
 import type {
   ComplaintType,
   ConversationState,
@@ -52,11 +52,13 @@ export class ConversationManager {
       if (!key) {
         throw new Error('GEMINI_API_KEY or GOOGLE_API_KEY environment variable required');
       }
-      const genAI = new GoogleGenerativeAI(key);
+      const ai = new GoogleGenAI({ apiKey: key });
       this.generateFn = async (prompt: string) => {
-        const model = genAI.getGenerativeModel({ model: MODEL_NAME });
-        const result = await model.generateContent(prompt);
-        return result.response.text();
+        const response = await ai.models.generateContent({
+          model: MODEL_NAME,
+          contents: prompt,
+        });
+        return response.text ?? '';
       };
     }
     this.useBrowser = useBrowser;
