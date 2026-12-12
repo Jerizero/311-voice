@@ -238,7 +238,7 @@ export class ConversationManager {
 
     let browserOpened = false;
     if (this.useBrowser) {
-      browserOpened = openInBrowser(packet.portalUrl);
+      browserOpened = await openInBrowser(packet.portalUrl);
     }
 
     const message = formatHandoff(packet, browserOpened);

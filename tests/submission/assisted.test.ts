@@ -1,0 +1,217 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+import {
+  validatePortalUrl,
+  getBrowserOpenCommand,
+  openInBrowser,
+  formatHandoff,
+  type HandoffPacket,
+} from '../../src/submission/assisted.js';
+import { PORTAL_URLS } from '../../src/submission/selectors.js';
+
+class FakeChildProcess extends EventEmitter {
+  unrefCalled = false;
+  unref(): this {
+    this.unrefCalled = true;
+    return this;
+  }
+}
+
+describe('validatePortalUrl', () => {
+  it('accepts DEFAULT_PORTAL and all configured PORTAL_URLS', () => {
+    assert.equal(
+      validatePortalUrl('https://portal.311.nyc.gov'),
+      'https://portal.311.nyc.gov/'
+    );
+    for (const [type, url] of Object.entries(PORTAL_URLS)) {
+      const normalized = validatePortalUrl(url);
+      assert.equal(normalized, new URL(url).toString(), `expected valid URL for ${type}`);
+    }
+  });
+
+  it('rejects non-HTTPS schemes', () => {
+    const disallowed = [
+      'http://portal.311.nyc.gov/article/?kanumber=KA-01397',
+      'file:///etc/passwd',
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'ftp://portal.311.nyc.gov/',
+    ];
+    for (const url of disallowed) {
+      assert.equal(validatePortalUrl(url), null, url);
+    }
+  });
+
+  it('rejects disallowed hosts and non-default ports', () => {
+    const disallowed = [
+      'https://example.com/',
+      'https://portal.311.nyc.gov.evil.com/article/',
+      'https://evilportal.311.nyc.gov/',
+      'https://311.nyc.gov/',
+      'https://portal.311.nyc.gov:8443/article/',
+    ];
+    for (const url of disallowed) {
+      assert.equal(validatePortalUrl(url), null, url);
+    }
+  });
+
+  it('rejects URLs with embedded credentials', () => {
+    const disallowed = [
+      'https://user:pass@portal.311.nyc.gov/',
+      'https://user@portal.311.nyc.gov/article/',
+      'https://:pass@portal.311.nyc.gov/',
+    ];
+    for (const url of disallowed) {
+      assert.equal(validatePortalUrl(url), null, url);
+    }
+  });
+
+  it('rejects URLs containing control characters', () => {
+    const disallowed = [
+      'https://portal.311.nyc.gov/article/?q=a\nb',
+      'https://portal.311.nyc.gov/article/?q=a\rb',
+      'https://portal.311.nyc.gov/article/?q=a\tb',
+      'https://portal.311.nyc.gov/article/?q=a\u0000b',
+      'https://portal.311.nyc.gov/article/?q=a\u001fb',
+      'https://portal.311.nyc.gov/article/?q=a\u007fb',
+    ];
+    for (const url of disallowed) {
+      assert.equal(validatePortalUrl(url), null, JSON.stringify(url));
+    }
+  });
+
+  it('rejects malformed or empty URLs', () => {
+    assert.equal(validatePortalUrl(''), null);
+    assert.equal(validatePortalUrl('not-a-url'), null);
+  });
+});
+
+describe('getBrowserOpenCommand', () => {
+  const url = 'https://portal.311.nyc.gov/article/?kanumber=KA-01397';
+
+  it('uses open on darwin', () => {
+    assert.deepEqual(getBrowserOpenCommand(url, 'darwin'), {
+      cmd: 'open',
+      args: [url],
+    });
+  });
+
+  it('uses rundll32.exe without cmd.exe on win32', () => {
+    assert.deepEqual(getBrowserOpenCommand(url, 'win32'), {
+      cmd: 'rundll32.exe',
+      args: ['url.dll,FileProtocolHandler', url],
+    });
+  });
+
+  it('uses xdg-open on linux', () => {
+    assert.deepEqual(getBrowserOpenCommand(url, 'linux'), {
+      cmd: 'xdg-open',
+      args: [url],
+    });
+  });
+});
+
+describe('openInBrowser', () => {
+  it('returns false without spawning for invalid URLs', async () => {
+    let called = false;
+    const opened = await openInBrowser('https://evil.example.com/', {
+      spawnFn: () => {
+        called = true;
+        return new FakeChildProcess();
+      },
+    });
+    assert.equal(opened, false);
+    assert.equal(called, false);
+  });
+
+  it('spawns detached opener, calls unref on spawn, and resolves true', async () => {
+    const child = new FakeChildProcess();
+    let captured: { cmd: string; args: readonly string[]; options: unknown } | undefined;
+
+    const promise = openInBrowser('https://portal.311.nyc.gov', {
+      platform: 'win32',
+      spawnFn: (cmd, args, options) => {
+        captured = { cmd, args, options };
+        queueMicrotask(() => child.emit('spawn'));
+        return child;
+      },
+    });
+
+    const opened = await promise;
+    assert.equal(opened, true);
+    assert.equal(child.unrefCalled, true);
+    assert.deepEqual(captured, {
+      cmd: 'rundll32.exe',
+      args: ['url.dll,FileProtocolHandler', 'https://portal.311.nyc.gov/'],
+      options: { detached: true, stdio: 'ignore' },
+    });
+
+    // Late error after spawn must remain handled and not crash the process.
+    assert.doesNotThrow(() => {
+      child.emit('error', new Error('late failure'));
+    });
+  });
+
+  it('resolves false on ENOENT spawn error without throwing', async () => {
+    const child = new FakeChildProcess();
+
+    const opened = await openInBrowser(PORTAL_URLS['snow-ice'], {
+      platform: 'linux',
+      spawnFn: () => {
+        queueMicrotask(() => {
+          const err = Object.assign(new Error('spawn xdg-open ENOENT'), { code: 'ENOENT' });
+          child.emit('error', err);
+        });
+        return child;
+      },
+    });
+
+    assert.equal(opened, false);
+    assert.equal(child.unrefCalled, false);
+  });
+
+  it('resolves false when a real child_process.spawn fails with ENOENT', async () => {
+    const opened = await openInBrowser(PORTAL_URLS['snow-ice'], {
+      spawnFn: (_cmd, args, options) =>
+        spawn('nonexistent-browser-opener-binary-311-voice', args, options),
+    });
+
+    assert.equal(opened, false);
+  });
+
+  it('resolves false if spawn throws synchronously', async () => {
+    const opened = await openInBrowser(PORTAL_URLS['snow-ice'], {
+      spawnFn: () => {
+        throw new Error('sync spawn failure');
+      },
+    });
+
+    assert.equal(opened, false);
+  });
+});
+
+describe('formatHandoff', () => {
+  const packet: HandoffPacket = {
+    type: 'snow-ice',
+    displayName: 'Snow or Ice',
+    portalUrl: PORTAL_URLS['snow-ice'],
+    locationInput: '123 Main Street',
+    needsManualPin: false,
+    geocodeConfidence: 0.9,
+    description: 'Snow or Ice at 123 Main Street.',
+    fields: [],
+  };
+
+  it('shows fallback portal URL when browserOpened is false', () => {
+    const output = formatHandoff(packet, false);
+    assert.ok(output.includes(`1. Open the NYC 311 form: ${packet.portalUrl}`));
+  });
+
+  it('confirms browser launch when browserOpened is true', () => {
+    const output = formatHandoff(packet, true);
+    assert.ok(output.includes('1. I opened the NYC 311 form in your browser.'));
+    assert.ok(!output.includes(packet.portalUrl));
+  });
+});
