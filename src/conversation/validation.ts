@@ -23,6 +23,7 @@ export function isPrimitiveFieldValue(value: unknown): value is FieldValue {
 
 export function sanitizeFieldValue(field: Field, value: unknown): string | boolean | undefined {
   if (field.type === 'boolean') return typeof value === 'boolean' ? value : undefined;
+  if (field.type === 'text' && typeof value === 'number' && Number.isFinite(value)) return String(value);
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   if (!trimmed) return undefined;
@@ -63,16 +64,25 @@ export function mergeValidatedFields(
       if (!DANGEROUS_KEYS.has(key) && fieldMap.has(key) && isPrimitiveFieldValue(existing[key])) next[key] = existing[key];
     }
   }
-  for (const [key, val] of Object.entries(sanitizeExtractedFields(template, rawExtracted))) next[key] = val;
+  if (isPlainObject(rawExtracted)) {
+    for (const key of Object.keys(rawExtracted)) {
+      if (DANGEROUS_KEYS.has(key) || !fieldMap.has(key)) continue;
+      const val = rawExtracted[key];
+      if (val === null || (typeof val === 'string' && !val.trim())) {
+        delete next[key];
+      } else {
+        const sanitized = sanitizeFieldValue(fieldMap.get(key)!, val);
+        if (sanitized !== undefined) next[key] = sanitized;
+      }
+    }
+  }
   return next;
 }
 
 export function validateClassificationResponse(raw: unknown): ValidatedClassification | null {
   if (!isPlainObject(raw)) return null;
-  if (raw.intent !== undefined && raw.intent !== null) {
-    if (raw.intent === 'history') return { kind: 'history', query: typeof raw.query === 'string' ? raw.query.trim() : '' };
-    return raw.intent === 'cancel' ? { kind: 'cancel' } : null;
-  }
+  if (raw.intent === 'history') return { kind: 'history', query: typeof raw.query === 'string' ? raw.query.trim() : '' };
+  if (raw.intent === 'cancel') return { kind: 'cancel' };
   if (raw.needsClarification === true && typeof raw.clarificationQuestion === 'string' && raw.clarificationQuestion.trim()) {
     return { kind: 'clarification', clarificationQuestion: raw.clarificationQuestion.trim() };
   }

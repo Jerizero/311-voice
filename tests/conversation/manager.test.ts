@@ -120,23 +120,28 @@ describe('ConversationManager', () => {
     assert.equal(mgr.getState().awaitingConfirmation, true);
   });
 
-  it('strips __proto__, objects, arrays, whitespace, and invalid select options during classification and gathering', async () => {
+  it('strips __proto__, objects, arrays, and invalid select options, and allows clearing fields on edit', async () => {
     const mgr = new ConversationManager(undefined, false, mockGenerate([
-      '{"complaintType":"snow-ice","confidence":0.95,"extractedFields":{"__proto__":{"polluted":true},"address":"  456 Broadway  ","locationType":"InvalidOption","nested":{"a":1},"arr":["x"],"unknown":"drop"}}',
+      '{"complaintType":"snow-ice","confidence":0.95,"extractedFields":{"__proto__":{"polluted":true},"address":"  456 Broadway  ","locationType":"InvalidOption","extendedArea":"Corner","nested":{"a":1},"arr":["x"],"unknown":"drop"}}',
       FOLLOW_UP_LOCATION,
-      '{"__proto__":{"polluted2":true},"address":"   ","locationType":{"bad":true},"extendedArea":["bad"]}',
+      '{"__proto__":{"polluted2":true},"address":{"bad":true},"locationType":{"bad":true},"extendedArea":["bad"]}',
       FOLLOW_UP_LOCATION,
       EXTRACT_LOCATION_TYPE,
+      '{"extendedArea":null}',
     ]));
     await mgr.processMessage('Snow at 456 Broadway');
-    assert.deepEqual(mgr.getState().gatheredFields, { address: '456 Broadway' });
+    assert.deepEqual(mgr.getState().gatheredFields, { address: '456 Broadway', extendedArea: 'Corner' });
     assert.equal(mgr.getState().awaitingConfirmation, false);
     assert.equal(({} as Record<string, unknown>).polluted, undefined);
     await mgr.processMessage('bad payload');
-    assert.deepEqual(mgr.getState().gatheredFields, { address: '456 Broadway' });
+    assert.deepEqual(mgr.getState().gatheredFields, { address: '456 Broadway', extendedArea: 'Corner' });
     assert.equal(mgr.getState().awaitingConfirmation, false);
     assert.equal(({} as Record<string, unknown>).polluted2, undefined);
     await mgr.processMessage('Sidewalk');
+    assert.deepEqual(mgr.getState().gatheredFields, { address: '456 Broadway', extendedArea: 'Corner', locationType: 'Sidewalk' });
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+    await mgr.processMessage('edit');
+    await mgr.processMessage('remove the extended area note');
     assert.deepEqual(mgr.getState().gatheredFields, { address: '456 Broadway', locationType: 'Sidewalk' });
     assert.equal(mgr.getState().awaitingConfirmation, true);
   });

@@ -20,13 +20,15 @@ describe('template lookup & validation', () => {
     assert.deepEqual(sanitizeExtractedFields(snowIce, raw), { address: '123 Main St' });
     assert.equal(({} as Record<string, unknown>).polluted, undefined);
     assert.deepEqual(sanitizeExtractedFields(snowIce, { address: '   ', locationType: '  Fire hydrant  ', extendedArea: ['bad'] }), { locationType: 'Fire hydrant' });
-    assert.equal('landlordContacted' in sanitizeExtractedFields(heatHotWater, { landlordContacted: 'true' }), false);
+    assert.deepEqual(sanitizeExtractedFields(heatHotWater, { apartmentNumber: 4, buildingAddress: Infinity, landlordContacted: 'true' }), { apartmentNumber: '4' });
     assert.equal(sanitizeExtractedFields(heatHotWater, { landlordContacted: false }).landlordContacted, false);
 
-    const existing = { address: '456 Broadway' };
-    assert.deepEqual(mergeValidatedFields(existing, snowIce, JSON.parse('{"__proto__":{"pwned":true},"locationType":"Sidewalk","extra":"ignored"}')), { address: '456 Broadway', locationType: 'Sidewalk' });
+    const existing = { address: '456 Broadway', extendedArea: 'Corner' };
+    assert.deepEqual(mergeValidatedFields(existing, snowIce, JSON.parse('{"__proto__":{"pwned":true},"locationType":"Sidewalk","extra":"ignored"}')), { address: '456 Broadway', extendedArea: 'Corner', locationType: 'Sidewalk' });
+    assert.deepEqual(mergeValidatedFields(existing, snowIce, { extendedArea: null }), { address: '456 Broadway' });
+    assert.deepEqual(mergeValidatedFields(existing, snowIce, { extendedArea: '' }), { address: '456 Broadway' });
     assert.equal(({} as Record<string, unknown>).pwned, undefined);
-    assert.deepEqual(existing, { address: '456 Broadway' });
+    assert.deepEqual(existing, { address: '456 Broadway', extendedArea: 'Corner' });
   });
 
   it('checks required template fields and validates classification & storage payloads', () => {
@@ -39,7 +41,8 @@ describe('template lookup & validation', () => {
     assert.equal(sanitizeFieldValue(boolField, 'true'), undefined);
 
     assert.equal(validateClassificationResponse(null), null);
-    assert.equal(validateClassificationResponse({ intent: 'delete-all' }), null);
+    assert.deepEqual(validateClassificationResponse({ intent: 'delete-all' }), { kind: 'unclassified' });
+    assert.deepEqual(validateClassificationResponse({ intent: 'complaint', complaintType: 'snow-ice', confidence: 0.95 }), { kind: 'complaint', complaintType: 'snow-ice', confidence: 0.95, extractedFields: {} });
     assert.deepEqual(validateClassificationResponse({ intent: 'history', query: ' recent ' }), { kind: 'history', query: 'recent' });
     assert.deepEqual(validateClassificationResponse({ intent: 'cancel' }), { kind: 'cancel' });
     assert.deepEqual(validateClassificationResponse({ needsClarification: true, clarificationQuestion: ' Which? ' }), { kind: 'clarification', clarificationQuestion: 'Which?' });
