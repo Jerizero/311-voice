@@ -8,6 +8,8 @@
  * just-filed request won't appear immediately.
  */
 
+import { fetchJson, isRecord } from '../utils/http.js';
+
 const DATASET_URL = 'https://data.cityofnewyork.us/resource/erm2-nwe9.json';
 
 export interface TrackedSR {
@@ -105,6 +107,41 @@ function haversineMeters(
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
+const isNonEmpty = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
+const optStr = (v: unknown) => (typeof v === 'string' ? v : undefined);
+const optCoord = (v: unknown) =>
+  typeof v === 'string' ? v : typeof v === 'number' ? String(v) : undefined;
+
+function parseCoordinate(raw: string | undefined, min: number, max: number): number | undefined {
+  if (!raw || raw.trim() === '') return undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= min && value <= max ? value : undefined;
+}
+
+export function parseSocrataRows(data: unknown): SocrataRow[] {
+  if (!Array.isArray(data)) {
+    throw new Error('NYC Open Data returned an unexpected non-array response');
+  }
+  const rows: SocrataRow[] = [];
+  for (const r of data) {
+    if (!isRecord(r) || !isNonEmpty(r.unique_key) || !isNonEmpty(r.created_date) ||
+        !isNonEmpty(r.complaint_type) || !isNonEmpty(r.status)) continue;
+    rows.push({
+      unique_key: r.unique_key,
+      created_date: r.created_date,
+      complaint_type: r.complaint_type,
+      status: r.status,
+      descriptor: optStr(r.descriptor),
+      agency: optStr(r.agency),
+      resolution_description: optStr(r.resolution_description),
+      incident_address: optStr(r.incident_address),
+      latitude: optCoord(r.latitude),
+      longitude: optCoord(r.longitude),
+    });
+  }
+  return rows;
+}
+
 function rowToTrackedSR(row: SocrataRow): TrackedSR {
   return {
     uniqueKey: row.unique_key,
@@ -115,8 +152,8 @@ function rowToTrackedSR(row: SocrataRow): TrackedSR {
     status: row.status,
     resolutionDescription: row.resolution_description,
     incidentAddress: row.incident_address,
-    latitude: row.latitude ? Number(row.latitude) : undefined,
-    longitude: row.longitude ? Number(row.longitude) : undefined,
+    latitude: parseCoordinate(row.latitude, -90, 90),
+    longitude: parseCoordinate(row.longitude, -180, 180),
   };
 }
 
@@ -127,11 +164,10 @@ const SELECT_FIELDS =
 async function fetchRows(params: Record<string, string>): Promise<SocrataRow[]> {
   const url = new URL(DATASET_URL);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
-  const res = await fetch(url.toString(), { headers: { Accept: 'application/json' } });
-  if (!res.ok) {
-    throw new Error(`NYC Open Data error: ${res.status} ${res.statusText}`);
-  }
-  return (await res.json()) as SocrataRow[];
+  return fetchJson(url.toString(), {
+    label: 'NYC Open Data',
+    validate: parseSocrataRows,
+  });
 }
 
 /**

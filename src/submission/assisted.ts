@@ -1,4 +1,4 @@
-import { spawn } from 'child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
 import type { ComplaintType } from '../complaints/types.js';
 import { getTemplate } from '../complaints/templates/index.js';
 import { isPlainObject } from '../conversation/validation.js';
@@ -8,6 +8,8 @@ import { PORTAL_URLS } from './selectors.js';
 import { logger } from '../utils/logger.js';
 
 const DEFAULT_PORTAL = 'https://portal.311.nyc.gov';
+const ALLOWED_PORTAL_HOST = 'portal.311.nyc.gov';
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 /** Field names, across templates, that hold the incident location. */
 const LOCATION_FIELD_KEYS = ['address', 'location', 'intersection', 'crossStreets'];
@@ -155,28 +157,93 @@ export async function prepareHandoff(
   };
 }
 
-/** Open a URL in the user's default browser (their real session, not automation). */
-export function openInBrowser(url: string): boolean {
+/**
+ * Validate and normalize an NYC 311 portal URL before passing it to an OS opener.
+ * Returns the normalized URL string, or null if the URL is disallowed.
+ */
+export function validatePortalUrl(url: string): string | null {
+  if (typeof url !== 'string' || url.length === 0 || CONTROL_CHAR_RE.test(url)) {
+    return null;
+  }
+
+  let parsed: URL;
   try {
-    let cmd: string;
-    let args: string[];
-    if (process.platform === 'darwin') {
-      cmd = 'open';
-      args = [url];
-    } else if (process.platform === 'win32') {
-      cmd = 'cmd';
-      args = ['/c', 'start', '', url];
-    } else {
-      cmd = 'xdg-open';
-      args = [url];
-    }
-    const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
-    child.unref();
-    return true;
-  } catch (error) {
-    logger.debug('  → Could not open browser:', error);
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'https:') return null;
+  if (parsed.hostname !== ALLOWED_PORTAL_HOST) return null;
+  if (parsed.port !== '') return null;
+  if (parsed.username !== '' || parsed.password !== '') return null;
+
+  const normalized = parsed.toString();
+  if (CONTROL_CHAR_RE.test(normalized)) return null;
+  return normalized;
+}
+
+/** Select the OS browser-opener command and arguments for a validated URL. */
+export function getBrowserOpenCommand(
+  normalizedUrl: string,
+  platform: NodeJS.Platform = process.platform
+): { cmd: string; args: string[] } {
+  if (platform === 'darwin') {
+    return { cmd: 'open', args: [normalizedUrl] };
+  }
+  if (platform === 'win32') {
+    return { cmd: 'rundll32.exe', args: ['url.dll,FileProtocolHandler', normalizedUrl] };
+  }
+  return { cmd: 'xdg-open', args: [normalizedUrl] };
+}
+
+export interface OpenInBrowserOptions {
+  platform?: NodeJS.Platform;
+  spawnFn?: (
+    command: string,
+    args: readonly string[],
+    options: SpawnOptions
+  ) => Pick<ChildProcess, 'on' | 'once' | 'unref'>;
+}
+
+/** Open a validated NYC 311 portal URL in the user's default browser. */
+export async function openInBrowser(
+  url: string,
+  options: OpenInBrowserOptions = {}
+): Promise<boolean> {
+  const normalizedUrl = validatePortalUrl(url);
+  if (!normalizedUrl) {
+    logger.debug('  → Refusing to open disallowed portal URL:', url);
     return false;
   }
+
+  const { cmd, args } = getBrowserOpenCommand(normalizedUrl, options.platform);
+  const spawnFn = options.spawnFn ?? spawn;
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (opened: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(opened);
+    };
+
+    try {
+      const child = spawnFn(cmd, args, { detached: true, stdio: 'ignore' });
+      // Keep an error listener attached even after spawn so late child errors cannot crash the CLI.
+      child.on('error', (error) => {
+        logger.debug('  → Could not open browser:', error);
+        finish(false);
+      });
+      child.once('spawn', () => {
+        child.unref();
+        finish(true);
+      });
+    } catch (error) {
+      logger.debug('  → Could not open browser:', error);
+      finish(false);
+    }
+  });
 }
 
 /** Render a handoff packet as the message shown to the user in the CLI. */
