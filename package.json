@@ -33,6 +33,7 @@
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
     "better-sqlite3": "^12.6.2",
-    "commander": "^14.0.2"
+    "commander": "^14.0.2",
+    "playwright": "^1.58.0"
   }
 }
