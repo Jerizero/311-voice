@@ -47,7 +47,7 @@ export interface HandoffPacket {
 
 function formatPrimitiveFieldValue(value: unknown): string | null {
   if (typeof value === 'string') return value.trim() || null;
-  return typeof value === 'boolean' ? String(value) : null;
+  return typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)) ? String(value) : null;
 }
 
 /** Pull the incident-location string out of a complaint's fields, if present. */
