@@ -19,14 +19,15 @@ describe('template lookup & validation', () => {
     const raw = JSON.parse('{"__proto__":{"polluted":"yes"},"constructor":{"x":1},"prototype":{"y":2},"unknown":"drop","address":"  123 Main St  ","locationType":"Rooftop","extendedArea":{"a":1}}');
     assert.deepEqual(sanitizeExtractedFields(snowIce, raw), { address: '123 Main St' });
     assert.equal(({} as Record<string, unknown>).polluted, undefined);
-    assert.deepEqual(sanitizeExtractedFields(snowIce, { address: '   ', locationType: '  Fire hydrant  ', extendedArea: ['bad'] }), { locationType: 'Fire hydrant' });
-    assert.deepEqual(sanitizeExtractedFields(heatHotWater, { apartmentNumber: 4, buildingAddress: Infinity, landlordContacted: 'true' }), { apartmentNumber: '4' });
+    assert.deepEqual(sanitizeExtractedFields(snowIce, { address: '   ', locationType: '  fire HYDRANT  ', extendedArea: ['bad'] }), { locationType: 'Fire hydrant' });
+    assert.deepEqual(sanitizeExtractedFields(heatHotWater, { apartmentNumber: 4, buildingAddress: Infinity, landlordContacted: 'true' }), { apartmentNumber: '4', landlordContacted: true });
     assert.equal(sanitizeExtractedFields(heatHotWater, { landlordContacted: false }).landlordContacted, false);
 
     const existing = { address: '456 Broadway', extendedArea: 'Corner' };
-    assert.deepEqual(mergeValidatedFields(existing, snowIce, JSON.parse('{"__proto__":{"pwned":true},"locationType":"Sidewalk","extra":"ignored"}')), { address: '456 Broadway', extendedArea: 'Corner', locationType: 'Sidewalk' });
+    assert.deepEqual(mergeValidatedFields(existing, snowIce, JSON.parse('{"__proto__":{"pwned":true},"locationType":"sidewalk","extra":"ignored"}')), { address: '456 Broadway', extendedArea: 'Corner', locationType: 'Sidewalk' });
     assert.deepEqual(mergeValidatedFields(existing, snowIce, { extendedArea: null }), { address: '456 Broadway' });
     assert.deepEqual(mergeValidatedFields(existing, snowIce, { extendedArea: '' }), { address: '456 Broadway' });
+    assert.deepEqual(mergeValidatedFields({ landlordContacted: true }, heatHotWater, { landlordContacted: 'no' }), { landlordContacted: false });
     assert.equal(({} as Record<string, unknown>).pwned, undefined);
     assert.deepEqual(existing, { address: '456 Broadway', extendedArea: 'Corner' });
   });
@@ -38,7 +39,7 @@ describe('template lookup & validation', () => {
     assert.equal(hasAllRequiredTemplateFields(snowIce, { address: '123 Main St', locationType: 'Sidewalk' }), true);
     const boolField = heatHotWater.optionalFields.find((f) => f.name === 'landlordContacted')!;
     assert.equal(sanitizeFieldValue(boolField, false), false);
-    assert.equal(sanitizeFieldValue(boolField, 'true'), undefined);
+    for (const [input, expected] of [['true', true], [' Yes ', true], ['false', false], [' NO ', false], ['maybe', undefined], [1, undefined]] as const) assert.equal(sanitizeFieldValue(boolField, input), expected);
 
     assert.equal(validateClassificationResponse(null), null);
     assert.deepEqual(validateClassificationResponse({ intent: 'delete-all' }), { kind: 'unclassified' });

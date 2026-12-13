@@ -22,13 +22,17 @@ export function isPrimitiveFieldValue(value: unknown): value is FieldValue {
 }
 
 export function sanitizeFieldValue(field: Field, value: unknown): string | boolean | undefined {
-  if (field.type === 'boolean') return typeof value === 'boolean' ? value : undefined;
+  if (field.type === 'boolean') {
+    if (typeof value === 'boolean') return value;
+    const norm = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    return norm === 'true' || norm === 'yes' ? true : norm === 'false' || norm === 'no' ? false : undefined;
+  }
   if (field.type === 'text' && typeof value === 'number' && Number.isFinite(value)) return String(value);
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   if (!trimmed) return undefined;
   if (field.type === 'text') return trimmed;
-  if (field.type === 'select') return !field.options?.length || field.options.includes(trimmed) ? trimmed : undefined;
+  if (field.type === 'select') return !field.options?.length ? trimmed : field.options.find((o) => o.toLowerCase() === trimmed.toLowerCase());
   return undefined;
 }
 
