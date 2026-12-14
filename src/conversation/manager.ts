@@ -17,6 +17,7 @@ import { findCandidates, getStatusByUniqueKey, type TrackedSR } from '../trackin
 import { extractCrossStreets } from '../geo/nyc-geocoder.js';
 import type { ComplaintData } from '../complaints/types.js';
 import { logger } from '../utils/logger.js';
+import { sanitizeFields, sanitizeTerminalLine, sanitizeTerminalText } from '../utils/terminal-sanitize.js';
 
 /** Parse an NYC 311 SR reference (311-XXXXXXXX) or a bare digit run. */
 function parseServiceRequestNumber(text: string): string | null {
@@ -120,14 +121,16 @@ export class ConversationManager {
     }
 
     if (parsed.needsClarification && parsed.clarificationQuestion) {
-      const clarification = parsed.clarificationQuestion;
-      this.state.messages.push({ role: 'assistant', content: clarification });
-      return clarification;
+      const clarification = sanitizeTerminalText(parsed.clarificationQuestion).trim();
+      if (clarification) {
+        this.state.messages.push({ role: 'assistant', content: clarification });
+        return clarification;
+      }
     }
 
     if (parsed.complaintType && parsed.confidence && parsed.confidence > 0.5) {
       this.state.currentComplaint = { type: parsed.complaintType };
-      this.state.gatheredFields = parsed.extractedFields || {};
+      this.state.gatheredFields = sanitizeFields(parsed.extractedFields || {}, true);
 
       if (this.hasAllRequiredFields()) {
         return this.showConfirmation();
@@ -158,7 +161,7 @@ export class ConversationManager {
 
     const extracted = parseJsonResponse<Record<string, string>>(responseText);
     if (extracted) {
-      Object.assign(this.state.gatheredFields, extracted);
+      Object.assign(this.state.gatheredFields, sanitizeFields(extracted, true));
     }
 
     if (this.hasAllRequiredFields()) {
@@ -183,7 +186,7 @@ export class ConversationManager {
     const template = getTemplate(this.state.currentComplaint!.type as ComplaintType);
     const prompt = buildFollowUpPrompt(template, this.state.gatheredFields, this.state.messages);
     const response = await this.generate(prompt);
-    return response.trim() || 'Could you provide more details?';
+    return sanitizeTerminalText(response).trim() || 'Could you provide more details?';
   }
 
   private showConfirmation(): string {
@@ -308,14 +311,16 @@ export class ConversationManager {
       const date = c.createdAt.toLocaleDateString();
       lines.push(`#${c.id} - ${template.displayName} - ${this.statusLabel(c)} (${date})`);
       if (c.confirmationNumber) {
-        lines.push(`   SR: ${c.confirmationNumber}`);
+        const sr = sanitizeTerminalLine(c.confirmationNumber).trim();
+        if (sr) lines.push(`   SR: ${sr}`);
       }
     }
     return lines.join('\n');
   }
 
   private statusLabel(c: ComplaintData): string {
-    if (c.nycStatus) return `NYC status: ${c.nycStatus}`;
+    const nycStatus = c.nycStatus ? sanitizeTerminalLine(c.nycStatus).trim() : '';
+    if (nycStatus) return `NYC status: ${nycStatus}`;
     if (c.status === 'submitted') return 'Filed (awaiting NYC status)';
     if (c.status === 'confirmed') return 'Confirmed';
     return 'Draft (not filed)';
@@ -335,16 +340,18 @@ export class ConversationManager {
     const lines: string[] = ['Checking NYC Open Data...\n'];
     for (const c of filed) {
       const template = getTemplate(c.type);
-      const label = `#${c.id} ${template.displayName}${c.confirmationNumber ? ` (SR ${c.confirmationNumber})` : ''}`;
+      const srRef = c.confirmationNumber ? sanitizeTerminalLine(c.confirmationNumber).trim() : '';
+      const label = `#${c.id} ${template.displayName}${srRef ? ` (SR ${srRef})` : ''}`;
 
       try {
         // Already linked to a dataset record: just refresh it.
         if (c.nycUniqueKey) {
           const sr = await getStatusByUniqueKey(c.nycUniqueKey);
           if (sr) {
-            updateComplaint(c.id!, { nycStatus: sr.status, nycCheckedAt: new Date() });
-            lines.push(`${label}: ${sr.status}`);
-            if (sr.resolutionDescription) lines.push(`   ${sr.resolutionDescription}`);
+            const status = sanitizeTerminalLine(sr.status);
+            updateComplaint(c.id!, { nycStatus: status, nycCheckedAt: new Date() });
+            lines.push(`${label}: ${status}`);
+            if (sr.resolutionDescription) lines.push(`   ${sanitizeTerminalLine(sr.resolutionDescription)}`);
             continue;
           }
         }
@@ -392,25 +399,28 @@ export class ConversationManager {
             : candidates.length === 1;
 
         if (best && confident) {
+          const status = sanitizeTerminalLine(best.status);
           updateComplaint(c.id!, {
-            nycUniqueKey: best.uniqueKey,
-            nycStatus: best.status,
+            nycUniqueKey: sanitizeTerminalLine(best.uniqueKey),
+            nycStatus: status,
             nycCheckedAt: new Date(),
           });
           const how = best.distanceMeters !== undefined ? `${Math.round(best.distanceMeters)}m away` : 'cross-street match';
-          lines.push(`${label}: ${best.status} - ${best.complaintType} (${how})`);
-          if (best.resolutionDescription) lines.push(`   ${best.resolutionDescription}`);
+          lines.push(`${label}: ${status} - ${sanitizeTerminalLine(best.complaintType)} (${how})`);
+          if (best.resolutionDescription) lines.push(`   ${sanitizeTerminalLine(best.resolutionDescription)}`);
         } else if (candidates.length > 0) {
           lines.push(`${label}: no confident match yet. Candidates:`);
           for (const cand of candidates) {
-            const where = cand.distanceMeters !== undefined ? `${Math.round(cand.distanceMeters)}m` : (cand.incidentAddress ?? 'nearby');
-            lines.push(`   - ${cand.complaintType} (${cand.status}, ${where})`);
+            const where = cand.distanceMeters !== undefined
+              ? `${Math.round(cand.distanceMeters)}m`
+              : (cand.incidentAddress ? sanitizeTerminalLine(cand.incidentAddress) : 'nearby');
+            lines.push(`   - ${sanitizeTerminalLine(cand.complaintType)} (${sanitizeTerminalLine(cand.status)}, ${where})`);
           }
         } else {
           lines.push(`${label}: not in NYC Open Data yet (it updates ~daily). Try again tomorrow.`);
         }
       } catch (error) {
-        const msg = error instanceof Error ? error.message : 'unknown error';
+        const msg = sanitizeTerminalLine(error instanceof Error ? error.message : 'unknown error');
         lines.push(`${label}: couldn't reach NYC Open Data (${msg}).`);
       }
     }

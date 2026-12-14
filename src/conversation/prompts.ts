@@ -1,5 +1,6 @@
 import type { ComplaintType, ComplaintTemplate, ConversationMessage } from '../complaints/types.js';
 import { getAllTemplates, getTemplate } from '../complaints/templates/index.js';
+import { sanitizeTerminalLine } from '../utils/terminal-sanitize.js';
 
 export function buildClassificationPrompt(userMessage: string, history: ConversationMessage[]): string {
   const templateInfo = getAllTemplates()
@@ -139,13 +140,14 @@ export function buildConfirmationSummary(
 ): string {
   const lines: string[] = [
     `\n${'='.repeat(50)}`,
-    `📋 ${template.displayName} Complaint`,
+    `📋 ${sanitizeTerminalLine(template.displayName)} Complaint`,
     `${'='.repeat(50)}`,
   ];
 
   for (const field of template.requiredFields) {
     const value = fields[field.name];
-    lines.push(`${field.label}: ${value ?? '(not provided)'}`);
+    const display = value !== undefined && value !== null ? sanitizeTerminalLine(String(value)) : '(not provided)';
+    lines.push(`${sanitizeTerminalLine(field.label)}: ${display}`);
   }
 
   const optionalWithValues = template.optionalFields.filter(f => fields[f.name]);
@@ -153,7 +155,7 @@ export function buildConfirmationSummary(
     lines.push('');
     lines.push('Additional info:');
     for (const field of optionalWithValues) {
-      lines.push(`  ${field.label}: ${fields[field.name]}`);
+      lines.push(`  ${sanitizeTerminalLine(field.label)}: ${sanitizeTerminalLine(String(fields[field.name]))}`);
     }
   }
 

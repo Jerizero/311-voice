@@ -86,4 +86,27 @@ describe('NYC GeoSearch & Autocomplete runtime guards', () => {
     assert.equal(res.location?.formattedAddress, '123 Main Street, New York, NY');
     assert.equal(res.location?.latitude, undefined);
   });
+
+  it('strips escape sequences from GeoSearch labels and logs, dropping blank-after-sanitize entries', async () => {
+    const logged: string[] = [];
+    const origLog = console.log;
+    console.log = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
+    try {
+      globalThis.fetch = json({
+        features: [
+          { geometry: { coordinates: [-73.98, 40.75] }, properties: { label: '\x1b[31m   \x1b[0m' } },
+          {
+            geometry: { coordinates: [-73.9857, 40.7484] },
+            properties: { label: '\x1b]8;;https://evil.example\x07350 5th Ave\x1b]8;;\x07\r', layer: 'address' },
+          },
+        ],
+      });
+      const res = await queryNYCGeoSearch('350\x1b[31m 5th Ave\x1b[0m');
+      assert.equal(res.success, true);
+      assert.equal(res.location?.formattedAddress, '350 5th Ave');
+      assert.ok(logged.every((line) => !/[\x1b\r\x07]/.test(line)));
+    } finally {
+      console.log = origLog;
+    }
+  });
 });

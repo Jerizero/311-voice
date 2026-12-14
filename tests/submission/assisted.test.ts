@@ -214,4 +214,18 @@ describe('formatHandoff', () => {
     assert.ok(output.includes('1. I opened the NYC 311 form in your browser.'));
     assert.ok(!output.includes(packet.portalUrl));
   });
+
+  it('strips escape sequences and control characters from handoff output', () => {
+    const tainted: HandoffPacket = {
+      ...packet,
+      displayName: 'Snow\x1b[31m or Ice\x1b[0m',
+      formattedAddress: '\x1b]8;;https://evil.example\x07123 Main St\x1b]8;;\x07\r',
+      description: 'Snow\x1b]52;c;YWJj\x07 at 123 Main St.\x9b2J',
+    };
+    const output = formatHandoff(tainted, false);
+    assert.ok(!/[\x1b\x9b\x07\r]/.test(output));
+    assert.ok(output.includes('Snow or Ice'));
+    assert.ok(output.includes('123 Main St'));
+    assert.ok(output.includes('"Snow at 123 Main St."'));
+  });
 });
