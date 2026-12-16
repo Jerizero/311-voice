@@ -61,17 +61,33 @@ export interface GeocoderResult {
   error?: string;
 }
 
+/** Location types that represent non-traditional addresses requiring manual map pinning. */
+export const NON_TRADITIONAL_LOCATION_TYPES: ReadonlySet<NYCLocation['locationType']> = new Set([
+  'intersection',
+  'bridge',
+  'park',
+  'landmark',
+]);
+
 /**
  * Detects the type of location from natural language input
  */
 export function detectLocationType(input: string): NYCLocation['locationType'] {
   const normalized = input.toLowerCase();
 
-  if (/bridge/i.test(normalized)) return 'bridge';
-  if (/park\b/i.test(normalized)) return 'park';
-  if (/\band\b|\bintersection\b|corner of/i.test(normalized)) return 'intersection';
-  if (/plaza|square|circle|monument|statue|terminal|station/i.test(normalized)) return 'landmark';
-  if (/^\d+\s+\w+\s+(street|st|avenue|ave|road|rd|drive|dr|boulevard|blvd)/i.test(normalized)) return 'street_address';
+  if (/\band\b|\bat\b.*\bat\b|corner of|intersection/i.test(normalized)) return 'intersection';
+
+  // A leading house number ("100 Park Ave", "37-12 90th St") means place words are just street names.
+  const houseNumbered = /^\s*\d+(-\d+)?\s/.test(normalized);
+  if (!houseNumbered) {
+    if (/bridge/i.test(normalized)) return 'bridge';
+    if (/park\b/i.test(normalized)) return 'park';
+    if (/plaza|square|circle|monument|statue|terminal|station/i.test(normalized)) return 'landmark';
+  }
+
+  if (/^\s*\d+(-\d+)?\s+\w+\s+(street|st|avenue|ave|road|rd|drive|dr|boulevard|blvd|place|pl)\b/i.test(normalized)) {
+    return 'street_address';
+  }
 
   return 'unknown';
 }
