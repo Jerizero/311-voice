@@ -6,7 +6,7 @@ process.env.GEO_OFFLINE = '1';
 
 import { setupTestDb, cleanTestDb, teardownTestDb } from '../helpers/db-setup.js';
 import { ConversationManager, parseJsonResponse } from '../../src/conversation/manager.js';
-import { listComplaints } from '../../src/storage/complaints.js';
+import { createComplaint, listComplaints, updateComplaint } from '../../src/storage/complaints.js';
 import {
   mockGenerate,
   CLASSIFY_SNOW_ICE,
@@ -102,6 +102,42 @@ describe('ConversationManager', () => {
     const drafts = listComplaints({ status: 'draft' });
     assert.equal(drafts.length, 1);
     assert.equal(drafts[0].confirmationNumber, null);
+  });
+
+  it('trackComplaints omits buffered Checking NYC Open Data header while keeping status lines', async () => {
+    const saved = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'sidewalk' });
+    updateComplaint(saved.id!, {
+      status: 'submitted',
+      confirmationNumber: '311-00000042',
+      nycUniqueKey: '60000001',
+    });
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify([
+          {
+            unique_key: '60000001',
+            created_date: '2026-01-15T12:00:00.000',
+            complaint_type: 'Snow or Ice',
+            status: 'In Progress',
+            resolution_description: 'Assigned to DSNY crew.',
+          },
+        ]),
+        { status: 200 },
+      )) as typeof fetch;
+
+    try {
+      const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+      const output = await mgr.trackComplaints();
+      assert.ok(!output.includes('Checking NYC Open Data...'), `unexpected buffered header: ${output}`);
+      assert.ok(output.startsWith(`#${saved.id} `), `expected status line first, got: ${output}`);
+      assert.ok(output.includes('SR 311-00000042'));
+      assert.ok(output.includes('In Progress'));
+      assert.ok(output.includes('Assigned to DSNY crew.'));
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
 });
