@@ -1,7 +1,7 @@
 import Database, { type Database as DatabaseType } from 'better-sqlite3';
-import { join } from 'path';
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'fs';
-import { homedir } from 'os';
+import { join } from 'node:path';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
+import { homedir } from 'node:os';
 
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
