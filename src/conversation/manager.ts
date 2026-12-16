@@ -25,6 +25,7 @@ function parseServiceRequestNumber(text: string): string | null {
 }
 
 const MODEL_NAME = 'gemini-3.1-pro-preview';
+const LOCAL_CANCEL_PHRASES = new Set(['cancel', 'nevermind', 'never mind', 'stop', 'abort', 'forget it', 'start over']);
 
 export type GenerateFn = (prompt: string) => Promise<string>;
 
@@ -102,12 +103,16 @@ export class ConversationManager {
       extractedFields?: Record<string, string>;
       needsClarification?: boolean;
       clarificationQuestion?: string;
-      intent?: 'history' | 'cancel';
+      intent?: 'history' | 'track' | 'cancel';
       query?: string;
     }>(responseText);
 
     if (!parsed) {
       return "I couldn't understand that. Could you describe what you'd like to report?";
+    }
+
+    if (parsed.intent === 'track') {
+      return await this.trackComplaints();
     }
 
     if (parsed.intent === 'history') {
@@ -147,8 +152,8 @@ export class ConversationManager {
   private async continueGathering(userMessage: string): Promise<string> {
     const template = getTemplate(this.state.currentComplaint!.type as ComplaintType);
 
-    const lower = userMessage.toLowerCase();
-    if (lower === 'cancel' || lower === 'nevermind' || lower === 'never mind') {
+    const lower = userMessage.trim().toLowerCase();
+    if (LOCAL_CANCEL_PHRASES.has(lower)) {
       this.reset();
       return 'Okay, cancelled. What would you like to do?';
     }
@@ -156,9 +161,23 @@ export class ConversationManager {
     const extractPrompt = buildExtractionPrompt(template, userMessage, this.state.gatheredFields);
     const responseText = await this.generate(extractPrompt);
 
-    const extracted = parseJsonResponse<Record<string, string>>(responseText);
-    if (extracted) {
-      Object.assign(this.state.gatheredFields, extracted);
+    const extracted = parseJsonResponse<Record<string, unknown>>(responseText);
+    if (extracted && typeof extracted === 'object' && !Array.isArray(extracted)) {
+      if (extracted.intent === 'cancel') {
+        this.reset();
+        return 'Okay, cancelled. What would you like to do?';
+      }
+
+      if (extracted.intent === 'switch') {
+        const delegated = this.applySwitchIntent(extracted, userMessage);
+        if (delegated) return delegated;
+      } else {
+        for (const [key, value] of Object.entries(extracted)) {
+          if (key !== 'intent' && (typeof value === 'string' || typeof value === 'boolean' || value === null)) {
+            this.state.gatheredFields[key] = value;
+          }
+        }
+      }
     }
 
     if (this.hasAllRequiredFields()) {
@@ -168,6 +187,27 @@ export class ConversationManager {
     const followUp = await this.generateFollowUp();
     this.state.messages.push({ role: 'assistant', content: followUp });
     return followUp;
+  }
+
+  private applySwitchIntent(extracted: Record<string, unknown>, userMessage: string): Promise<string> | null {
+    const nextType = typeof extracted.complaintType === 'string' ? extracted.complaintType : null;
+    const nextTemplate = nextType ? getAllTemplates().find(t => t.type === nextType) : undefined;
+
+    this.reset();
+    this.state.messages.push({ role: 'user', content: userMessage });
+    if (!nextTemplate) return this.classifyAndStart(userMessage);
+
+    this.state.currentComplaint = { type: nextTemplate.type };
+    const validFields = new Set([...nextTemplate.requiredFields, ...nextTemplate.optionalFields].map(f => f.name));
+    const rawFields = extracted.extractedFields;
+    if (rawFields && typeof rawFields === 'object' && !Array.isArray(rawFields)) {
+      for (const [key, value] of Object.entries(rawFields as Record<string, unknown>)) {
+        if (validFields.has(key) && (typeof value === 'string' || typeof value === 'boolean' || value === null)) {
+          this.state.gatheredFields[key] = value;
+        }
+      }
+    }
+    return null;
   }
 
   private hasAllRequiredFields(): boolean {

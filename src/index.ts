@@ -5,6 +5,7 @@ import { Command } from 'commander';
 import { ConversationManager } from './conversation/manager.js';
 import { getAllTemplates } from './complaints/templates/index.js';
 import { promptLabel } from './conversation/prompt-label.js';
+import { routeCliCommand } from './conversation/commands.js';
 
 const program = new Command();
 
@@ -97,59 +98,21 @@ async function main() {
         return;
       }
 
-      const cmd = trimmed.toLowerCase();
-
-      if (cmd === 'quit' || cmd === 'exit') {
-        console.log('\nGoodbye!\n');
-        rl.close();
-        process.exit(0);
-      }
-
-      // Direct commands bypass the LLM for speed and reliability. Only exact one-word
-      // inputs count, so a description that mentions "help" still reaches the LLM.
-      const state = manager.getState();
-      const gathering =
-        state.currentComplaint !== null && !state.awaitingConfirmation && !state.awaitingSubmissionNumber;
-      const midComplaint = gathering || state.awaitingConfirmation || state.awaitingSubmissionNumber;
-
-      if (cmd === 'help' || cmd === '?') {
-        console.log(HELP);
-        prompt();
-        return;
-      }
-
-      // Confirmation and SR-number steps already handle "cancel" (the SR step keeps
-      // the draft), so only the gathering step needs it here.
-      if (gathering && cmd === 'cancel') {
-        manager.reset();
-        console.log('\nDropped. What would you like to report?');
-        prompt();
-        return;
-      }
-
-      if (midComplaint && (cmd === 'track' || cmd === 'history')) {
-        console.log(`\nFinish this complaint first, or type cancel. (${promptLabel(state).slice(0, -2)})`);
-        prompt();
-        return;
-      }
-
-      if (cmd === 'track') {
-        try {
-          console.log('\n' + (await manager.trackComplaints()));
-        } catch (error) {
-          console.error('\n❌ Error:', error instanceof Error ? error.message : 'unknown');
-        }
-        prompt();
-        return;
-      }
-
-      if (cmd === 'history') {
-        console.log('\n' + manager.showHistory());
-        prompt();
-        return;
-      }
-
       try {
+        const routed = await routeCliCommand(trimmed, manager, HELP);
+        if (routed.exit) {
+          console.log(`\n${routed.output ?? 'Goodbye!'}\n`);
+          rl.close();
+          process.exit(0);
+        }
+        if (routed.handled) {
+          if (routed.output !== undefined) {
+            console.log(routed.output.startsWith('\n') ? routed.output : '\n' + routed.output);
+          }
+          prompt();
+          return;
+        }
+
         const response = await manager.processMessage(trimmed);
         console.log('\n' + response);
       } catch (error) {
