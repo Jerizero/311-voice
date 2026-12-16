@@ -239,17 +239,48 @@ export async function openInBrowser(
   });
 }
 
+export interface FormatHandoffOptions {
+  /** Include the portal URL even when the browser was opened automatically. */
+  includeUrl?: boolean;
+}
+
+/** Return true if a portal URL points to the NYC 311 search page rather than a direct article. */
+function isPortalSearchUrl(url: string): boolean {
+  try {
+    return new URL(url).pathname.startsWith('/search');
+  } catch {
+    return false;
+  }
+}
+
 /** Render a handoff packet as the message shown to the user in the CLI. */
-export function formatHandoff(packet: HandoffPacket, browserOpened: boolean): string {
+export function formatHandoff(
+  packet: HandoffPacket,
+  browserOpened: boolean,
+  options?: FormatHandoffOptions
+): string {
   const lines: string[] = [];
+  const isSearchPage = isPortalSearchUrl(packet.portalUrl);
+
   lines.push('');
   lines.push(`Everything's ready to file your ${packet.displayName} complaint.`);
   lines.push('');
-  lines.push(
-    browserOpened
-      ? '1. I opened the NYC 311 form in your browser.'
-      : `1. Open the NYC 311 form: ${packet.portalUrl}`
-  );
+  if (isSearchPage) {
+    lines.push(
+      browserOpened
+        ? `1. I opened the NYC 311 search page in your browser — select the matching ${packet.displayName} report form.`
+        : `1. Open the NYC 311 search page and select the matching ${packet.displayName} report form: ${packet.portalUrl}`
+    );
+  } else {
+    lines.push(
+      browserOpened
+        ? '1. I opened the NYC 311 form in your browser.'
+        : `1. Open the NYC 311 form: ${packet.portalUrl}`
+    );
+  }
+  if (browserOpened && options?.includeUrl) {
+    lines.push(`   Portal URL: ${packet.portalUrl}`);
+  }
 
   // Location step
   if (packet.locationInput) {
@@ -267,6 +298,16 @@ export function formatHandoff(packet: HandoffPacket, browserOpened: boolean): st
     }
   } else {
     lines.push('2. Enter the location on the form.');
+  }
+
+  const nonEmptyFields = packet.fields.filter(
+    (f) => f.value !== undefined && f.value !== null && String(f.value).trim() !== ''
+  );
+  if (nonEmptyFields.length > 0) {
+    lines.push('   Details to enter:');
+    for (const field of nonEmptyFields) {
+      lines.push(`   - ${field.label}: ${field.value}`);
+    }
   }
 
   lines.push('3. Paste this into the description box:');

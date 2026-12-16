@@ -214,4 +214,77 @@ describe('formatHandoff', () => {
     assert.ok(output.includes('1. I opened the NYC 311 form in your browser.'));
     assert.ok(!output.includes(packet.portalUrl));
   });
+
+  it('includes portal URL when browserOpened is true and includeUrl is true', () => {
+    const output = formatHandoff(packet, true, { includeUrl: true });
+    assert.ok(output.includes('1. I opened the NYC 311 form in your browser.'));
+    assert.ok(output.includes(packet.portalUrl));
+  });
+
+  it('uses search-page guidance for all search-mapped complaint types', () => {
+    const searchTypes = [
+      { type: 'noise-residential', displayName: 'Noise - Residential' },
+      { type: 'rodent', displayName: 'Rodent Sighting' },
+      { type: 'pothole', displayName: 'Pothole / Street Condition' },
+      { type: 'graffiti', displayName: 'Graffiti' },
+    ] as const;
+
+    for (const { type, displayName } of searchTypes) {
+      const searchPacket: HandoffPacket = {
+        ...packet,
+        type,
+        displayName,
+        portalUrl: PORTAL_URLS[type],
+      };
+
+      const openedOutput = formatHandoff(searchPacket, true);
+      assert.ok(
+        openedOutput.includes('NYC 311 search page'),
+        `expected search page copy for ${type} when browserOpened=true`
+      );
+      assert.ok(
+        openedOutput.includes(`select the matching ${displayName} report form`),
+        `expected select-form guidance for ${type} when browserOpened=true`
+      );
+      assert.ok(!openedOutput.includes('I opened the NYC 311 form'));
+      assert.ok(!openedOutput.includes(searchPacket.portalUrl));
+
+      const openedWithUrl = formatHandoff(searchPacket, true, { includeUrl: true });
+      assert.ok(openedWithUrl.includes(searchPacket.portalUrl));
+
+      const fallbackOutput = formatHandoff(searchPacket, false);
+      assert.ok(
+        fallbackOutput.includes('NYC 311 search page'),
+        `expected search page copy for ${type} when browserOpened=false`
+      );
+      assert.ok(fallbackOutput.includes(searchPacket.portalUrl));
+    }
+  });
+
+  it('renders non-empty collected fields above the description and omits header when empty', () => {
+    const emptyOutput = formatHandoff(packet, false);
+    assert.ok(!emptyOutput.includes('Details to enter:'));
+
+    const withFields: HandoffPacket = {
+      ...packet,
+      type: 'noise-residential',
+      displayName: 'Noise - Residential',
+      portalUrl: PORTAL_URLS['noise-residential'],
+      fields: [
+        { label: 'Address', value: '123 Main Street' },
+        { label: 'Noise Type', value: 'Loud Music/Party' },
+        { label: 'Additional Details', value: 'Bass vibrating walls' },
+      ],
+    };
+
+    const output = formatHandoff(withFields, false);
+    assert.ok(output.includes('Details to enter:'));
+    assert.ok(output.includes('Address: 123 Main Street'));
+    assert.ok(output.includes('Noise Type: Loud Music/Party'));
+    assert.ok(output.includes('Additional Details: Bass vibrating walls'));
+    assert.ok(
+      output.indexOf('Details to enter:') < output.indexOf('3. Paste this into the description box:'),
+      'expected collected fields above copy-paste description'
+    );
+  });
 });

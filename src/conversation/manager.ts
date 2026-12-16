@@ -24,6 +24,22 @@ function parseServiceRequestNumber(text: string): string | null {
   return match ? match[1] : null;
 }
 
+const HISTORY_QUERY_STOP_WORDS = new Set([
+  'show', 'me', 'my', 'list', 'find', 'get', 'see', 'view', 'check',
+  'what', 'where', 'are', 'is', 'the', 'a', 'an', 'in', 'on', 'at',
+  'for', 'of', 'about', 'from', 'to', 'with', 'all', 'recent', 'past',
+  'previous', 'complaint', 'complaints', 'report', 'reports', 'history',
+  'status', 'issue', 'issues',
+]);
+
+function extractHistoryQueryTerms(query: string): string[] {
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .map((token) => token.replace(/^[.,?!:;"'()]+|[.,?!:;"'()]+$/g, ''))
+    .filter((token) => token.length > 0 && !HISTORY_QUERY_STOP_WORDS.has(token));
+}
+
 const MODEL_NAME = 'gemini-3.1-pro-preview';
 
 export type GenerateFn = (prompt: string) => Promise<string>;
@@ -241,7 +257,7 @@ export class ConversationManager {
       browserOpened = await openInBrowser(packet.portalUrl);
     }
 
-    const message = formatHandoff(packet, browserOpened);
+    const message = formatHandoff(packet, browserOpened, { includeUrl: true });
 
     // Await the SR number instead of pretending the complaint was filed.
     this.state.awaitingConfirmation = false;
@@ -290,28 +306,75 @@ export class ConversationManager {
     return message;
   }
 
-  private handleHistoryQuery(_query: string): string {
-    return this.showHistory();
+  private handleHistoryQuery(query: string): string {
+    const trimmed = query.trim();
+    return this.showHistory(trimmed || undefined);
   }
 
-  /** Format the recent-complaints list with honest, per-status labels. */
-  showHistory(): string {
-    const complaints = listComplaints({ limit: 15 });
+  /** Format the recent-complaints list with honest, per-status labels and locations. */
+  showHistory(query?: string): string {
+    const trimmedQuery = query?.trim() ?? '';
+    const queryTerms = trimmedQuery ? extractHistoryQueryTerms(trimmedQuery) : [];
+    const isFiltered = queryTerms.length > 0;
+
+    const allComplaints = isFiltered ? listComplaints() : listComplaints({ limit: 15 });
+    const complaints = isFiltered
+      ? allComplaints.filter((c) => this.matchesHistoryQuery(c, trimmedQuery, queryTerms)).slice(0, 15)
+      : allComplaints;
 
     if (complaints.length === 0) {
+      if (isFiltered) {
+        return `No complaints matching "${trimmedQuery}". Type "history" to view all complaints.`;
+      }
       return "You haven't started any complaints yet.";
     }
 
-    const lines = ['Your recent complaints:\n'];
+    const header = isFiltered
+      ? `Complaints matching "${trimmedQuery}":\n`
+      : 'Your recent complaints:\n';
+    const lines = [header];
     for (const c of complaints) {
       const template = getTemplate(c.type);
       const date = c.createdAt.toLocaleDateString();
       lines.push(`#${c.id} - ${template.displayName} - ${this.statusLabel(c)} (${date})`);
+      const location = extractLocationValue(c.fields) ?? (c.borough?.trim() || null);
+      if (location) {
+        lines.push(`   Location: ${location}`);
+      }
       if (c.confirmationNumber) {
         lines.push(`   SR: ${c.confirmationNumber}`);
       }
     }
     return lines.join('\n');
+  }
+
+  private matchesHistoryQuery(c: ComplaintData, rawQuery: string, terms: string[]): boolean {
+    const template = getTemplate(c.type);
+    const location = extractLocationValue(c.fields);
+    const fieldValues = Object.values(c.fields)
+      .filter((v): v is string | boolean => v !== null && v !== undefined && String(v).trim() !== '')
+      .map((v) => String(v));
+
+    const searchable = [
+      c.type,
+      c.type.replace(/-/g, ' '),
+      template.displayName,
+      location ?? '',
+      c.borough ?? '',
+      c.status,
+      this.statusLabel(c),
+      c.nycStatus ?? '',
+      c.confirmationNumber ?? '',
+      ...fieldValues,
+    ]
+      .join(' ')
+      .toLowerCase();
+
+    const normalizedRaw = rawQuery.toLowerCase();
+    if (searchable.includes(normalizedRaw)) {
+      return true;
+    }
+    return terms.every((term) => searchable.includes(term));
   }
 
   private statusLabel(c: ComplaintData): string {
