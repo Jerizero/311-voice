@@ -104,4 +104,116 @@ describe('ConversationManager', () => {
     assert.equal(drafts[0].confirmationNumber, null);
   });
 
+  it('confirmation summary copy aligns with yes / edit / cancel prompt', async () => {
+    const gen = mockGenerate([CLASSIFY_SNOW_ICE]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    const summary = await mgr.processMessage('Ice on sidewalk at 123 Main Street');
+    assert.ok(mgr.getState().awaitingConfirmation);
+    assert.ok(summary.includes('"yes"'), `expected "yes" in summary: ${summary}`);
+    assert.ok(summary.includes('"edit"'), `expected "edit" in summary: ${summary}`);
+    assert.ok(summary.includes('"cancel"'), `expected "cancel" in summary: ${summary}`);
+  });
+
+  it('yes at confirmation hands off and awaits an SR number', async () => {
+    const gen = mockGenerate([CLASSIFY_SNOW_ICE]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    await mgr.processMessage('Ice on sidewalk at 123 Main Street');
+    assert.ok(mgr.getState().awaitingConfirmation);
+
+    const response = await mgr.processMessage('yes');
+    assert.ok(response.toLowerCase().includes('ready to file'), `got: ${response}`);
+    assert.ok(mgr.getState().awaitingSubmissionNumber);
+    assert.ok(mgr.getState().pendingComplaintId !== null);
+  });
+
+  it('applies a valid edit and re-displays the updated confirmation summary', async () => {
+    const gen = mockGenerate([
+      CLASSIFY_SNOW_ICE,
+      JSON.stringify({ address: '789 Oak Ave' }),
+    ]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    await mgr.processMessage('Ice on sidewalk at 123 Main Street');
+    const editPrompt = await mgr.processMessage('edit');
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+    assert.ok(editPrompt.toLowerCase().includes('change'));
+
+    const updated = await mgr.processMessage('Actually it is 789 Oak Ave');
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+    assert.equal(mgr.getState().gatheredFields.address, '789 Oak Ave');
+    assert.ok(updated.includes('789 Oak Ave'), `got: ${updated}`);
+    assert.ok(updated.includes('"yes"'), `got: ${updated}`);
+  });
+
+  it('reports no change on empty JSON edit instead of repeating confirmation', async () => {
+    const gen = mockGenerate([CLASSIFY_SNOW_ICE, '{}']);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    await mgr.processMessage('Ice on sidewalk at 123 Main Street');
+    await mgr.processMessage('edit');
+
+    const response = await mgr.processMessage('make it better');
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+    assert.ok(response.toLowerCase().includes('no details were changed'), `got: ${response}`);
+    assert.ok(response.includes('Address or intersection'), `got: ${response}`);
+    assert.ok(response.includes('Location type'), `got: ${response}`);
+    assert.ok(response.includes('"cancel"'), `got: ${response}`);
+    const lastMessage = mgr.getState().messages.at(-1);
+    assert.deepEqual(lastMessage, { role: 'assistant', content: response });
+  });
+
+  it('reports no change on malformed edit response', async () => {
+    const gen = mockGenerate([CLASSIFY_SNOW_ICE, MALFORMED_RESPONSE]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    await mgr.processMessage('Ice on sidewalk at 123 Main Street');
+    await mgr.processMessage('edit');
+
+    const response = await mgr.processMessage('change something');
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+    assert.ok(response.toLowerCase().includes('no details were changed'), `got: ${response}`);
+    assert.ok(response.includes('Address or intersection'), `got: ${response}`);
+    assert.ok(response.includes('"cancel"'), `got: ${response}`);
+    assert.deepEqual(mgr.getState().messages.at(-1), { role: 'assistant', content: response });
+  });
+
+  it('reports no change when edit extracts only unknown keys or identical values', async () => {
+    const gen = mockGenerate([
+      CLASSIFY_SNOW_ICE,
+      JSON.stringify({ unknownField: 'ignored' }),
+      JSON.stringify({ address: '123 Main Street', locationType: 'Sidewalk' }),
+    ]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    await mgr.processMessage('Ice on sidewalk at 123 Main Street');
+    await mgr.processMessage('edit');
+
+    const unknownResp = await mgr.processMessage('something unrelated');
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+    assert.ok(unknownResp.toLowerCase().includes('no details were changed'), `got: ${unknownResp}`);
+    assert.equal(mgr.getState().gatheredFields.unknownField, undefined);
+
+    const sameResp = await mgr.processMessage('keep it 123 Main Street on the Sidewalk');
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+    assert.ok(sameResp.toLowerCase().includes('no details were changed'), `got: ${sameResp}`);
+    assert.ok(sameResp.includes('Address or intersection'), `got: ${sameResp}`);
+  });
+
+  it('reports no change on a free-form message at confirmation that extracts no update', async () => {
+    const gen = mockGenerate([CLASSIFY_SNOW_ICE, '{}']);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    await mgr.processMessage('Ice on sidewalk at 123 Main Street');
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+
+    const response = await mgr.processMessage('wait a second');
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+    assert.ok(response.toLowerCase().includes('no details were changed'), `got: ${response}`);
+    assert.ok(response.includes('Address or intersection'), `got: ${response}`);
+    assert.ok(response.includes('"cancel"'), `got: ${response}`);
+    assert.deepEqual(mgr.getState().messages.at(-1), { role: 'assistant', content: response });
+  });
+
 });

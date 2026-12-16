@@ -147,18 +147,42 @@ export class ConversationManager {
   private async continueGathering(userMessage: string): Promise<string> {
     const template = getTemplate(this.state.currentComplaint!.type as ComplaintType);
 
-    const lower = userMessage.toLowerCase();
+    const lower = userMessage.toLowerCase().trim();
     if (lower === 'cancel' || lower === 'nevermind' || lower === 'never mind') {
       this.reset();
       return 'Okay, cancelled. What would you like to do?';
     }
 
+    const isEditTurn = this.hasAllRequiredFields();
+    const templateFields = [...template.requiredFields, ...template.optionalFields];
+    const validFieldNames = new Set(templateFields.map((f) => f.name));
+
     const extractPrompt = buildExtractionPrompt(template, userMessage, this.state.gatheredFields);
     const responseText = await this.generate(extractPrompt);
 
-    const extracted = parseJsonResponse<Record<string, string>>(responseText);
-    if (extracted) {
-      Object.assign(this.state.gatheredFields, extracted);
+    const extracted = parseJsonResponse<Record<string, string | boolean | null>>(responseText);
+    let changed = false;
+    if (extracted && typeof extracted === 'object' && !Array.isArray(extracted)) {
+      for (const [key, value] of Object.entries(extracted)) {
+        if (!validFieldNames.has(key)) continue;
+        if (value === null || value === undefined) continue;
+        if (typeof value === 'string' && value.trim() === '') continue;
+        if (typeof value !== 'string' && typeof value !== 'boolean') continue;
+
+        if (this.state.gatheredFields[key] !== value) {
+          this.state.gatheredFields[key] = value;
+          changed = true;
+        }
+      }
+    }
+
+    if (isEditTurn && !changed) {
+      const fieldLabels = templateFields.map((f) => f.label).join(', ');
+      const noChangeMessage =
+        `No details were changed. You can update: ${fieldLabels}. ` +
+        `Please restate what you'd like to change, or type "cancel" to drop this complaint.`;
+      this.state.messages.push({ role: 'assistant', content: noChangeMessage });
+      return noChangeMessage;
     }
 
     if (this.hasAllRequiredFields()) {
