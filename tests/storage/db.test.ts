@@ -10,7 +10,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { closeDb, getDb, initDb, initTestDb } from '../../src/storage/db.js';
+import Database from 'better-sqlite3';
+import { closeDb, getDb, initDb, initTestDb, resetDb } from '../../src/storage/db.js';
 
 const isWindows = process.platform === 'win32';
 
@@ -126,5 +127,95 @@ describe('database POSIX permissions', () => {
     const row = db.prepare('SELECT 1 AS ok').get() as { ok: number };
     assert.equal(row.ok, 1);
     assert.equal(existsSync(':memory:'), false);
+  });
+});
+
+describe('database schema and reset', () => {
+  const tempDirs: string[] = [];
+
+  function makeTempDir(): string {
+    const dir = mkdtempSync(join(tmpdir(), '311-voice-db-schema-test-'));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  afterEach(() => {
+    closeDb();
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('initTestDb creates complaints table and omits conversations table', () => {
+    const db = initTestDb();
+    const tables = (
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .all() as { name: string }[]
+    ).map(t => t.name);
+
+    assert.deepEqual(tables, ['complaints']);
+  });
+
+  it('resetDb clears complaints without requiring a conversations table', () => {
+    const db = initTestDb();
+    db.prepare(`INSERT INTO complaints (type, fields) VALUES ('noise', '{}')`).run();
+
+    const before = db.prepare('SELECT COUNT(*) AS count FROM complaints').get() as { count: number };
+    assert.equal(before.count, 1);
+
+    resetDb();
+
+    const after = db.prepare('SELECT COUNT(*) AS count FROM complaints').get() as { count: number };
+    assert.equal(after.count, 0);
+  });
+
+  it('opens pre-existing databases that already contain an empty conversations table cleanly', () => {
+    const dir = makeTempDir();
+    const legacyDbPath = join(dir, 'legacy-complaints.db');
+
+    const legacyDb = new Database(legacyDbPath);
+    legacyDb.exec(`
+      CREATE TABLE complaints (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type TEXT NOT NULL,
+        status TEXT DEFAULT 'draft',
+        fields TEXT NOT NULL,
+        confirmation_number TEXT,
+        created_at TEXT DEFAULT (datetime('now')),
+        submitted_at TEXT
+      );
+      CREATE TABLE conversations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        complaint_id INTEGER REFERENCES complaints(id),
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+      INSERT INTO complaints (type, fields) VALUES ('illegal-parking', '{"location":"5th Ave"}');
+    `);
+    legacyDb.close();
+
+    const reopened = initDb(legacyDbPath);
+    const rows = reopened.prepare('SELECT type, fields FROM complaints').all() as {
+      type: string;
+      fields: string;
+    }[];
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].type, 'illegal-parking');
+
+    // Legacy empty conversations table is preserved without destructive migration
+    const conversationsTable = reopened
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'conversations'")
+      .get() as { name: string } | undefined;
+    assert.equal(conversationsTable?.name, 'conversations');
+
+    // resetDb still clears complaints cleanly on the reopened legacy DB
+    resetDb();
+    const afterReset = reopened.prepare('SELECT COUNT(*) AS count FROM complaints').get() as {
+      count: number;
+    };
+    assert.equal(afterReset.count, 0);
   });
 });
