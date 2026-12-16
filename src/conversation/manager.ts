@@ -11,7 +11,13 @@ import {
   buildExtractionPrompt,
   buildConfirmationSummary,
 } from './prompts.js';
-import { createComplaint, updateComplaint, listComplaints } from '../storage/complaints.js';
+import {
+  createComplaint,
+  getComplaint,
+  updateComplaint,
+  listComplaints,
+  deleteComplaint,
+} from '../storage/complaints.js';
 import { prepareHandoff, openInBrowser, formatHandoff, extractLocationValue } from '../submission/assisted.js';
 import { findCandidates, getStatusByUniqueKey, type TrackedSR } from '../tracking/nyc-opendata.js';
 import { extractCrossStreets } from '../geo/nyc-geocoder.js';
@@ -22,6 +28,14 @@ import { logger } from '../utils/logger.js';
 function parseServiceRequestNumber(text: string): string | null {
   const match = text.match(/\b(311-\d{5,}|\d{7,})\b/i);
   return match ? match[1] : null;
+}
+
+/** Parse a positive complaint ID from bare ("3") or hash-prefixed ("#3") CLI input. */
+export function parseComplaintId(token: string): number | null {
+  const match = token.trim().match(/^#?(\d+)$/);
+  if (!match) return null;
+  const id = Number(match[1]);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
 const MODEL_NAME = 'gemini-3.1-pro-preview';
@@ -258,7 +272,7 @@ export class ConversationManager {
     if (lower === 'skip' || lower === 'later' || lower === 'cancel' || lower === 'no') {
       const message =
         `No problem. It's saved as a draft (#${id}). ` +
-        `Type "history" to find it later, or file it and paste the SR number then.\n\n` +
+        `Run "resume ${id}" to reopen it, "log ${id} <SR>" once filed, or "delete ${id}" to remove it.\n\n` +
         `What else can I help you with?`;
       this.reset();
       this.state.messages.push({ role: 'assistant', content: message });
@@ -311,7 +325,108 @@ export class ConversationManager {
         lines.push(`   SR: ${c.confirmationNumber}`);
       }
     }
+    if (complaints.some((c) => c.status === 'draft')) {
+      lines.push('');
+      lines.push('Draft actions: "resume <id>" to reopen · "log <id> <SR>" to record SR · "delete <id>" to remove');
+    }
     return lines.join('\n');
+  }
+
+  /** Reopen a saved draft, display its handoff packet, and enter the SR-number prompt. */
+  async resumeDraft(id?: number): Promise<string> {
+    let targetId = id;
+
+    if (targetId === undefined) {
+      const drafts = listComplaints({ status: 'draft' });
+      if (drafts.length === 0) {
+        return 'No saved drafts to resume.';
+      }
+      if (drafts.length > 1) {
+        const list = drafts
+          .map((d) => `#${d.id} - ${getTemplate(d.type).displayName}`)
+          .join('\n');
+        return `Multiple drafts found:\n${list}\n\nRun "resume <id>" to reopen one.`;
+      }
+      targetId = drafts[0].id!;
+    }
+
+    const draft = getComplaint(targetId);
+    if (!draft) {
+      return `Complaint #${targetId} not found. Type "history" to see your complaints.`;
+    }
+    if (draft.status !== 'draft') {
+      const sr = draft.confirmationNumber ? ` (SR ${draft.confirmationNumber})` : '';
+      return `Complaint #${targetId} is already filed${sr}. Type "track" to check its status.`;
+    }
+
+    const packet = await prepareHandoff(draft.type, draft.fields);
+    if (packet.latitude !== undefined || packet.longitude !== undefined || packet.borough) {
+      updateComplaint(draft.id!, {
+        ...(packet.latitude !== undefined ? { latitude: packet.latitude } : {}),
+        ...(packet.longitude !== undefined ? { longitude: packet.longitude } : {}),
+        ...(packet.borough ? { borough: packet.borough } : {}),
+      });
+    }
+
+    let browserOpened = false;
+    if (this.useBrowser) {
+      browserOpened = await openInBrowser(packet.portalUrl);
+    }
+
+    const message = formatHandoff(packet, browserOpened);
+
+    this.state.currentComplaint = { type: draft.type };
+    this.state.gatheredFields = { ...draft.fields };
+    this.state.awaitingConfirmation = false;
+    this.state.awaitingSubmissionNumber = true;
+    this.state.pendingComplaintId = draft.id!;
+    this.state.messages.push({ role: 'assistant', content: message });
+    return message;
+  }
+
+  /** Attach an NYC 311 SR number to a saved draft and mark it as submitted. */
+  logDraftSubmission(id: number, srInput: string): string {
+    const draft = getComplaint(id);
+    if (!draft) {
+      return `Complaint #${id} not found. Type "history" to see your complaints.`;
+    }
+    if (draft.status !== 'draft') {
+      const sr = draft.confirmationNumber ? ` (SR ${draft.confirmationNumber})` : '';
+      return `Complaint #${id} is already filed${sr}. Type "track" to check its status.`;
+    }
+
+    const srNumber = parseServiceRequestNumber(srInput);
+    if (!srNumber) {
+      return (
+        `Invalid SR number "${srInput}". It should look like "311-XXXXXXXX". ` +
+        `Usage: log ${id} <SR>`
+      );
+    }
+
+    updateComplaint(id, {
+      status: 'submitted',
+      confirmationNumber: srNumber,
+      submittedAt: new Date(),
+    });
+
+    return (
+      `Filed and logged (#${id}, SR ${srNumber}).\n` +
+      `Type "track" in a day or two to check its status with NYC.`
+    );
+  }
+
+  /** Delete a saved draft while refusing to delete already-filed complaints. */
+  deleteDraft(id: number): string {
+    const complaint = getComplaint(id);
+    if (!complaint) {
+      return `Complaint #${id} not found. Type "history" to see your complaints.`;
+    }
+    if (complaint.status !== 'draft') {
+      return `Cannot delete complaint #${id} because it is already filed. Only drafts can be deleted.`;
+    }
+
+    deleteComplaint(id);
+    return `Deleted draft #${id}.`;
   }
 
   private statusLabel(c: ComplaintData): string {

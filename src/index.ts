@@ -2,7 +2,7 @@
 
 import { createInterface } from 'readline';
 import { Command } from 'commander';
-import { ConversationManager } from './conversation/manager.js';
+import { ConversationManager, parseComplaintId } from './conversation/manager.js';
 import { getAllTemplates } from './complaints/templates/index.js';
 import { promptLabel } from './conversation/prompt-label.js';
 
@@ -47,7 +47,7 @@ click. Paste back the SR number and I'll track its status for you.
 
 ${wrap('Types: ' + getAllTemplates().map((t) => t.displayName.toLowerCase()).join(' · '), 76)}
 
-Commands: "history" · "track" · "help" · "cancel" · "quit"
+Commands: "history" · "resume" · "log" · "delete" · "track" · "help" · "cancel" · "quit"
 `;
 
 const HELP = `
@@ -60,11 +60,14 @@ How this works:
 4. Run "track" a day or two later to check the live status via NYC Open Data.
 
 Commands:
-  history   list your complaints and their status
-  track     check filed complaints against NYC Open Data
-  cancel    drop the complaint in progress
-  help      show this (works any time)
-  quit      exit
+  history          list your complaints and their status
+  resume [id]      reopen a saved draft to finish filing
+  log <id> <sr>    attach an SR number to a saved draft
+  delete <id>      remove a saved draft
+  track            check filed complaints against NYC Open Data
+  cancel           drop the complaint in progress
+  help             show this (works any time)
+  quit             exit
 `;
 
 async function main() {
@@ -127,7 +130,13 @@ async function main() {
         return;
       }
 
-      if (midComplaint && (cmd === 'track' || cmd === 'history')) {
+      const parts = trimmed.split(/\s+/);
+      const verb = parts[0].toLowerCase();
+      const isDraftCmd =
+        ((verb === 'resume' || verb === 'delete') && parts.length <= 2) ||
+        (verb === 'log' && parts.length <= 3);
+
+      if (midComplaint && (cmd === 'track' || cmd === 'history' || isDraftCmd)) {
         console.log(`\nFinish this complaint first, or type cancel. (${promptLabel(state).slice(0, -2)})`);
         prompt();
         return;
@@ -147,6 +156,61 @@ async function main() {
         console.log('\n' + manager.showHistory());
         prompt();
         return;
+      }
+
+      if (isDraftCmd) {
+        if (verb === 'resume') {
+          if (parts.length === 1) {
+            try {
+              console.log('\n' + (await manager.resumeDraft()));
+            } catch (error) {
+              console.error('\n❌ Error:', error instanceof Error ? error.message : 'unknown');
+            }
+          } else {
+            const id = parseComplaintId(parts[1]);
+            if (id === null) {
+              console.log(`\nInvalid draft ID "${parts[1]}". Usage: resume [id]`);
+            } else {
+              try {
+                console.log('\n' + (await manager.resumeDraft(id)));
+              } catch (error) {
+                console.error('\n❌ Error:', error instanceof Error ? error.message : 'unknown');
+              }
+            }
+          }
+          prompt();
+          return;
+        }
+
+        if (verb === 'log') {
+          if (parts.length < 3) {
+            console.log('\nUsage: log <id> <sr> (e.g. "log 3 311-27497400")');
+          } else {
+            const id = parseComplaintId(parts[1]);
+            if (id === null) {
+              console.log(`\nInvalid draft ID "${parts[1]}". Usage: log <id> <sr>`);
+            } else {
+              console.log('\n' + manager.logDraftSubmission(id, parts[2]));
+            }
+          }
+          prompt();
+          return;
+        }
+
+        if (verb === 'delete') {
+          if (parts.length < 2) {
+            console.log('\nUsage: delete <id> (e.g. "delete 3")');
+          } else {
+            const id = parseComplaintId(parts[1]);
+            if (id === null) {
+              console.log(`\nInvalid draft ID "${parts[1]}". Usage: delete <id>`);
+            } else {
+              console.log('\n' + manager.deleteDraft(id));
+            }
+          }
+          prompt();
+          return;
+        }
       }
 
       try {

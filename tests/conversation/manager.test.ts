@@ -5,8 +5,17 @@ import assert from 'node:assert/strict';
 process.env.GEO_OFFLINE = '1';
 
 import { setupTestDb, cleanTestDb, teardownTestDb } from '../helpers/db-setup.js';
-import { ConversationManager, parseJsonResponse } from '../../src/conversation/manager.js';
-import { listComplaints } from '../../src/storage/complaints.js';
+import {
+  ConversationManager,
+  parseJsonResponse,
+  parseComplaintId,
+} from '../../src/conversation/manager.js';
+import {
+  createComplaint,
+  getComplaint,
+  listComplaints,
+  updateComplaint,
+} from '../../src/storage/complaints.js';
 import {
   mockGenerate,
   CLASSIFY_SNOW_ICE,
@@ -102,6 +111,170 @@ describe('ConversationManager', () => {
     const drafts = listComplaints({ status: 'draft' });
     assert.equal(drafts.length, 1);
     assert.equal(drafts[0].confirmationNumber, null);
+    assert.ok(response.includes(`resume ${drafts[0].id}`));
+    assert.ok(response.includes(`log ${drafts[0].id}`));
+    assert.ok(response.includes(`delete ${drafts[0].id}`));
+  });
+
+  it('parseComplaintId accepts bare and #-prefixed positive IDs and rejects invalid values', () => {
+    assert.equal(parseComplaintId('3'), 3);
+    assert.equal(parseComplaintId('#3'), 3);
+    assert.equal(parseComplaintId('  #42 '), 42);
+    assert.equal(parseComplaintId('0'), null);
+    assert.equal(parseComplaintId('#0'), null);
+    assert.equal(parseComplaintId('-5'), null);
+    assert.equal(parseComplaintId('abc'), null);
+    assert.equal(parseComplaintId('#'), null);
+    assert.equal(parseComplaintId('3abc'), null);
+  });
+
+  it('resumeDraft reopens a saved draft and pasting an SR number marks it submitted', async () => {
+    const draft = createComplaint('snow-ice', {
+      address: '123 Main Street',
+      locationType: 'Sidewalk',
+    });
+    const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+
+    const resumed = await mgr.resumeDraft(draft.id!);
+    assert.ok(resumed.toLowerCase().includes('ready to file'), `got: ${resumed}`);
+    assert.equal(mgr.getState().awaitingSubmissionNumber, true);
+    assert.equal(mgr.getState().pendingComplaintId, draft.id);
+
+    const logged = await mgr.processMessage('311-27497400');
+    assert.ok(logged.includes('311-27497400'));
+    assert.equal(mgr.getState().awaitingSubmissionNumber, false);
+
+    const updated = getComplaint(draft.id!);
+    assert.equal(updated?.status, 'submitted');
+    assert.equal(updated?.confirmationNumber, '311-27497400');
+    assert.ok(updated?.submittedAt instanceof Date);
+    assert.equal(listComplaints({ status: 'submitted' }).length, 1);
+  });
+
+  it('resumeDraft without an ID resumes the sole draft, lists multiple drafts, or reports none', async () => {
+    const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+
+    const empty = await mgr.resumeDraft();
+    assert.ok(empty.toLowerCase().includes('no saved drafts'));
+    assert.equal(mgr.getState().awaitingSubmissionNumber, false);
+
+    const first = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
+    const single = await mgr.resumeDraft();
+    assert.ok(single.toLowerCase().includes('ready to file'));
+    assert.equal(mgr.getState().awaitingSubmissionNumber, true);
+    assert.equal(mgr.getState().pendingComplaintId, first.id);
+
+    mgr.reset();
+    const second = createComplaint('pothole', { address: '456 Broadway' });
+    const multi = await mgr.resumeDraft();
+    assert.ok(multi.includes(`#${first.id}`));
+    assert.ok(multi.includes(`#${second.id}`));
+    assert.ok(multi.includes('resume <id>'));
+    assert.equal(mgr.getState().awaitingSubmissionNumber, false);
+  });
+
+  it('resumeDraft rejects unknown and already-filed IDs without mutating state', async () => {
+    const filed = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
+    updateComplaint(filed.id!, {
+      status: 'submitted',
+      confirmationNumber: '311-11111111',
+      submittedAt: new Date(),
+    });
+    const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+
+    const missing = await mgr.resumeDraft(999);
+    assert.ok(missing.toLowerCase().includes('not found'));
+    assert.equal(mgr.getState().awaitingSubmissionNumber, false);
+
+    const alreadyFiled = await mgr.resumeDraft(filed.id!);
+    assert.ok(alreadyFiled.toLowerCase().includes('already filed'));
+    assert.equal(mgr.getState().awaitingSubmissionNumber, false);
+  });
+
+  it('logDraftSubmission attaches an SR number and rejects unknown, filed, or invalid inputs', () => {
+    const draft = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
+    const confirmed = createComplaint('pothole', { address: '456 Broadway' });
+    updateComplaint(confirmed.id!, {
+      status: 'confirmed',
+      confirmationNumber: '311-22222222',
+      submittedAt: new Date(),
+    });
+    const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+
+    const unknown = mgr.logDraftSubmission(999, '311-27497400');
+    assert.ok(unknown.toLowerCase().includes('not found'));
+
+    const invalidSr = mgr.logDraftSubmission(draft.id!, 'not-an-sr');
+    assert.ok(invalidSr.toLowerCase().includes('invalid sr'));
+    assert.equal(getComplaint(draft.id!)?.status, 'draft');
+    assert.equal(getComplaint(draft.id!)?.confirmationNumber, null);
+
+    const alreadyConfirmed = mgr.logDraftSubmission(confirmed.id!, '311-99999999');
+    assert.ok(alreadyConfirmed.toLowerCase().includes('already filed'));
+    assert.equal(getComplaint(confirmed.id!)?.confirmationNumber, '311-22222222');
+
+    const ok = mgr.logDraftSubmission(draft.id!, '311-27497400');
+    assert.ok(ok.includes('311-27497400'));
+    assert.ok(ok.includes('track'));
+
+    const updated = getComplaint(draft.id!);
+    assert.equal(updated?.status, 'submitted');
+    assert.equal(updated?.confirmationNumber, '311-27497400');
+    assert.ok(updated?.submittedAt instanceof Date);
+
+    const alreadySubmitted = mgr.logDraftSubmission(draft.id!, '311-88888888');
+    assert.ok(alreadySubmitted.toLowerCase().includes('already filed'));
+    assert.equal(getComplaint(draft.id!)?.confirmationNumber, '311-27497400');
+  });
+
+  it('deleteDraft removes drafts and refuses to delete filed or unknown complaints', () => {
+    const draft = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
+    const submitted = createComplaint('pothole', { address: '456 Broadway' });
+    updateComplaint(submitted.id!, {
+      status: 'submitted',
+      confirmationNumber: '311-33333333',
+      submittedAt: new Date(),
+    });
+    const confirmed = createComplaint('graffiti', { address: '789 5th Ave' });
+    updateComplaint(confirmed.id!, {
+      status: 'confirmed',
+      confirmationNumber: '311-44444444',
+      submittedAt: new Date(),
+    });
+    const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+
+    assert.ok(mgr.deleteDraft(999).toLowerCase().includes('not found'));
+
+    const refuseSubmitted = mgr.deleteDraft(submitted.id!);
+    assert.ok(refuseSubmitted.toLowerCase().includes('cannot delete'));
+    assert.ok(getComplaint(submitted.id!) !== null);
+
+    const refuseConfirmed = mgr.deleteDraft(confirmed.id!);
+    assert.ok(refuseConfirmed.toLowerCase().includes('cannot delete'));
+    assert.ok(getComplaint(confirmed.id!) !== null);
+
+    const deleted = mgr.deleteDraft(draft.id!);
+    assert.ok(deleted.toLowerCase().includes('deleted draft'));
+    assert.equal(getComplaint(draft.id!), null);
+  });
+
+  it('showHistory displays draft command hints only when drafts are present', () => {
+    const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+
+    const filed = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
+    updateComplaint(filed.id!, {
+      status: 'submitted',
+      confirmationNumber: '311-55555555',
+      submittedAt: new Date(),
+    });
+    const filedOnly = mgr.showHistory();
+    assert.ok(!filedOnly.includes('resume <id>'));
+
+    createComplaint('pothole', { address: '456 Broadway' });
+    const withDraft = mgr.showHistory();
+    assert.ok(withDraft.includes('resume <id>'));
+    assert.ok(withDraft.includes('log <id> <SR>'));
+    assert.ok(withDraft.includes('delete <id>'));
   });
 
 });
