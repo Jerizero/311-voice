@@ -2,7 +2,6 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import type {
   ComplaintType,
   ConversationState,
-  ConversationMessage,
 } from '../complaints/types.js';
 import { getTemplate, getAllTemplates } from '../complaints/templates/index.js';
 import {
