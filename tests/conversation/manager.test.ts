@@ -104,4 +104,119 @@ describe('ConversationManager', () => {
     assert.equal(drafts[0].confirmationNumber, null);
   });
 
+  it('cancels during classifyAndStart, resets state, and leaves messages empty', async () => {
+    const gen = mockGenerate([JSON.stringify({ intent: 'cancel' })]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    const response = await mgr.processMessage('never mind');
+    assert.equal(response, 'Okay, cancelled. What would you like to do?');
+    assert.deepEqual(mgr.getState(), {
+      currentComplaint: null,
+      gatheredFields: {},
+      messages: [],
+      awaitingConfirmation: false,
+      awaitingSubmissionNumber: false,
+      pendingComplaintId: null,
+    });
+  });
+
+  it('cancels during continueGathering, resets state, and leaves messages empty', async () => {
+    const gen = mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL, FOLLOW_UP_LOCATION]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    await mgr.processMessage('Snow at 456 Broadway');
+    assert.equal(mgr.getState().currentComplaint?.type, 'snow-ice');
+
+    const response = await mgr.processMessage('cancel');
+    assert.equal(response, 'Okay, cancelled. What would you like to do?');
+    assert.deepEqual(mgr.getState(), {
+      currentComplaint: null,
+      gatheredFields: {},
+      messages: [],
+      awaitingConfirmation: false,
+      awaitingSubmissionNumber: false,
+      pendingComplaintId: null,
+    });
+  });
+
+  it('cancels during handleConfirmationResponse, resets state, and leaves messages empty', async () => {
+    const gen = mockGenerate([CLASSIFY_SNOW_ICE]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    await mgr.processMessage('Ice on sidewalk at 123 Main Street');
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+
+    const response = await mgr.processMessage('no');
+    assert.equal(response, 'Okay, cancelled. What would you like to do?');
+    assert.deepEqual(mgr.getState(), {
+      currentComplaint: null,
+      gatheredFields: {},
+      messages: [],
+      awaitingConfirmation: false,
+      awaitingSubmissionNumber: false,
+      pendingComplaintId: null,
+    });
+  });
+
+  it('dispatches history intent directly to showHistory', async () => {
+    const gen = mockGenerate([JSON.stringify({ intent: 'history', query: 'recent' })]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    const response = await mgr.processMessage('show my history');
+    assert.equal(response, mgr.showHistory());
+    assert.equal(response, "You haven't started any complaints yet.");
+    assert.deepEqual(mgr.getState().messages, [{ role: 'user', content: 'show my history' }]);
+  });
+
+  it('logs assistant reply for clarification and leaves malformed parse unlogged', async () => {
+    const gen = mockGenerate([
+      MALFORMED_RESPONSE,
+      JSON.stringify({ needsClarification: true, clarificationQuestion: 'Which intersection?' }),
+    ]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    await mgr.processMessage('something broken');
+    assert.deepEqual(mgr.getState().messages, [{ role: 'user', content: 'something broken' }]);
+
+    const response = await mgr.processMessage('traffic light is out');
+    assert.equal(response, 'Which intersection?');
+    assert.deepEqual(mgr.getState().messages.at(-1), {
+      role: 'assistant',
+      content: 'Which intersection?',
+    });
+  });
+
+  it('logs assistant reply on confirmation edit', async () => {
+    const gen = mockGenerate([CLASSIFY_SNOW_ICE]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    await mgr.processMessage('Ice on sidewalk at 123 Main Street');
+    const response = await mgr.processMessage('edit');
+
+    assert.equal(response, 'What would you like to change?');
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+    assert.deepEqual(mgr.getState().messages.at(-1), {
+      role: 'assistant',
+      content: 'What would you like to change?',
+    });
+  });
+
+  it('logs assistant draft reply after reset on post-handoff cancel and leaves invalid SR unlogged', async () => {
+    const gen = mockGenerate([CLASSIFY_SNOW_ICE]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    await mgr.processMessage('Ice on sidewalk at 123 Main Street');
+    await mgr.processMessage('submit');
+
+    const badSrResponse = await mgr.processMessage('not an sr number');
+    assert.ok(badSrResponse.includes("didn't catch an SR number"));
+    assert.deepEqual(mgr.getState().messages.at(-1), { role: 'user', content: 'not an sr number' });
+
+    const cancelResponse = await mgr.processMessage('cancel');
+    assert.ok(cancelResponse.includes('saved as a draft'));
+    assert.equal(mgr.getState().awaitingSubmissionNumber, false);
+    assert.equal(mgr.getState().pendingComplaintId, null);
+    assert.deepEqual(mgr.getState().messages, [{ role: 'assistant', content: cancelResponse }]);
+  });
+
 });

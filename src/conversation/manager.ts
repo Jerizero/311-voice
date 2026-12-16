@@ -39,6 +39,18 @@ export function parseJsonResponse<T>(text: string): T | null {
   }
 }
 
+/** Build a fresh initial conversation state. */
+function createInitialState(): ConversationState {
+  return {
+    currentComplaint: null,
+    gatheredFields: {},
+    messages: [],
+    awaitingConfirmation: false,
+    awaitingSubmissionNumber: false,
+    pendingComplaintId: null,
+  };
+}
+
 export class ConversationManager {
   private generateFn: GenerateFn;
   private state: ConversationState;
@@ -60,14 +72,26 @@ export class ConversationManager {
       };
     }
     this.useBrowser = useBrowser;
-    this.state = {
-      currentComplaint: null,
-      gatheredFields: {},
-      messages: [],
-      awaitingConfirmation: false,
-      awaitingSubmissionNumber: false,
-      pendingComplaintId: null,
-    };
+    this.state = createInitialState();
+  }
+
+  private reply(content: string): string {
+    this.state.messages.push({ role: 'assistant', content });
+    return content;
+  }
+
+  private cancelConversation(): string {
+    this.reset();
+    return 'Okay, cancelled. What would you like to do?';
+  }
+
+  private async confirmOrFollowUp(): Promise<string> {
+    if (this.hasAllRequiredFields()) {
+      return this.showConfirmation();
+    }
+
+    const followUp = await this.generateFollowUp();
+    return this.reply(followUp);
   }
 
   private async generate(prompt: string): Promise<string> {
@@ -111,37 +135,27 @@ export class ConversationManager {
     }
 
     if (parsed.intent === 'history') {
-      return this.handleHistoryQuery(parsed.query || '');
+      return this.showHistory();
     }
 
     if (parsed.intent === 'cancel') {
-      this.reset();
-      return 'Okay, cancelled. What would you like to do?';
+      return this.cancelConversation();
     }
 
     if (parsed.needsClarification && parsed.clarificationQuestion) {
-      const clarification = parsed.clarificationQuestion;
-      this.state.messages.push({ role: 'assistant', content: clarification });
-      return clarification;
+      return this.reply(parsed.clarificationQuestion);
     }
 
     if (parsed.complaintType && parsed.confidence && parsed.confidence > 0.5) {
       this.state.currentComplaint = { type: parsed.complaintType };
       this.state.gatheredFields = parsed.extractedFields || {};
 
-      if (this.hasAllRequiredFields()) {
-        return this.showConfirmation();
-      }
-
-      const followUp = await this.generateFollowUp();
-      this.state.messages.push({ role: 'assistant', content: followUp });
-      return followUp;
+      return this.confirmOrFollowUp();
     }
 
     const types = getAllTemplates().map(t => `• ${t.displayName}`).join('\n');
     const helpMessage = `I can help you file these types of complaints:\n${types}\n\nWhat would you like to report?`;
-    this.state.messages.push({ role: 'assistant', content: helpMessage });
-    return helpMessage;
+    return this.reply(helpMessage);
   }
 
   private async continueGathering(userMessage: string): Promise<string> {
@@ -149,8 +163,7 @@ export class ConversationManager {
 
     const lower = userMessage.toLowerCase();
     if (lower === 'cancel' || lower === 'nevermind' || lower === 'never mind') {
-      this.reset();
-      return 'Okay, cancelled. What would you like to do?';
+      return this.cancelConversation();
     }
 
     const extractPrompt = buildExtractionPrompt(template, userMessage, this.state.gatheredFields);
@@ -161,13 +174,7 @@ export class ConversationManager {
       Object.assign(this.state.gatheredFields, extracted);
     }
 
-    if (this.hasAllRequiredFields()) {
-      return this.showConfirmation();
-    }
-
-    const followUp = await this.generateFollowUp();
-    this.state.messages.push({ role: 'assistant', content: followUp });
-    return followUp;
+    return this.confirmOrFollowUp();
   }
 
   private hasAllRequiredFields(): boolean {
@@ -190,8 +197,7 @@ export class ConversationManager {
     const template = getTemplate(this.state.currentComplaint!.type as ComplaintType);
     const summary = buildConfirmationSummary(template, this.state.gatheredFields);
     this.state.awaitingConfirmation = true;
-    this.state.messages.push({ role: 'assistant', content: summary });
-    return summary;
+    return this.reply(summary);
   }
 
   private async handleConfirmationResponse(userMessage: string): Promise<string> {
@@ -203,14 +209,11 @@ export class ConversationManager {
 
     if (lower === 'edit' || lower === 'change') {
       this.state.awaitingConfirmation = false;
-      const editPrompt = 'What would you like to change?';
-      this.state.messages.push({ role: 'assistant', content: editPrompt });
-      return editPrompt;
+      return this.reply('What would you like to change?');
     }
 
     if (lower === 'cancel' || lower === 'no') {
-      this.reset();
-      return 'Okay, cancelled. What would you like to do?';
+      return this.cancelConversation();
     }
 
     this.state.awaitingConfirmation = false;
@@ -247,8 +250,7 @@ export class ConversationManager {
     this.state.awaitingConfirmation = false;
     this.state.awaitingSubmissionNumber = true;
     this.state.pendingComplaintId = complaint.id!;
-    this.state.messages.push({ role: 'assistant', content: message });
-    return message;
+    return this.reply(message);
   }
 
   private handleSubmissionNumberResponse(userMessage: string): string {
@@ -261,8 +263,7 @@ export class ConversationManager {
         `Type "history" to find it later, or file it and paste the SR number then.\n\n` +
         `What else can I help you with?`;
       this.reset();
-      this.state.messages.push({ role: 'assistant', content: message });
-      return message;
+      return this.reply(message);
     }
 
     const srNumber = parseServiceRequestNumber(userMessage);
@@ -286,12 +287,7 @@ export class ConversationManager {
       `Type "track" in a day or two to check its status with NYC.\n\n` +
       `What else can I help you with?`;
     this.reset();
-    this.state.messages.push({ role: 'assistant', content: message });
-    return message;
-  }
-
-  private handleHistoryQuery(_query: string): string {
-    return this.showHistory();
+    return this.reply(message);
   }
 
   /** Format the recent-complaints list with honest, per-status labels. */
@@ -418,14 +414,7 @@ export class ConversationManager {
   }
 
   reset(): void {
-    this.state = {
-      currentComplaint: null,
-      gatheredFields: {},
-      messages: [],
-      awaitingConfirmation: false,
-      awaitingSubmissionNumber: false,
-      pendingComplaintId: null,
-    };
+    this.state = createInitialState();
   }
 
   getState(): ConversationState {
