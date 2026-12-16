@@ -6,7 +6,8 @@ process.env.GEO_OFFLINE = '1';
 
 import { setupTestDb, cleanTestDb, teardownTestDb } from '../helpers/db-setup.js';
 import { ConversationManager, parseJsonResponse } from '../../src/conversation/manager.js';
-import { listComplaints } from '../../src/storage/complaints.js';
+import { promptLabel } from '../../src/conversation/prompt-label.js';
+import { createComplaint, getComplaint, listComplaints, updateComplaint } from '../../src/storage/complaints.js';
 import {
   mockGenerate,
   CLASSIFY_SNOW_ICE,
@@ -102,6 +103,97 @@ describe('ConversationManager', () => {
     const drafts = listComplaints({ status: 'draft' });
     assert.equal(drafts.length, 1);
     assert.equal(drafts[0].confirmationNumber, null);
+  });
+
+  it('tracks both submitted and confirmed complaints with 24h NYC lookback and supports interactive selection', async () => {
+    const originalFetch = globalThis.fetch;
+    const urls: URL[] = [];
+    const responses: unknown[][] = [
+      // Ambiguous geo matches (>120m) for complaint 2 (confirmed, newer)
+      [
+        { unique_key: '9001', created_date: '2026-03-01T08:00:00', complaint_type: 'Pothole', status: 'Open', latitude: '40.7600', longitude: '-73.9855' },
+        { unique_key: '9002', created_date: '2026-03-01T09:00:00', complaint_type: 'Street Condition', status: 'In Progress', latitude: '40.7610', longitude: '-73.9855' },
+      ],
+      // Ambiguous cross-street matches (2 hits) for complaint 1 (submitted)
+      [
+        { unique_key: '9003', created_date: '2026-03-01T09:30:00', complaint_type: 'Traffic Signal Condition', status: 'Open', incident_address: 'BROADWAY & 42 ST' },
+        { unique_key: '9004', created_date: '2026-03-01T10:00:00', complaint_type: 'Street Light Condition', status: 'Closed', incident_address: 'BROADWAY & 42 ST' },
+      ],
+      // Refresh call for linked complaint 2 on second track run
+      [{ unique_key: '9002', created_date: '2026-03-01T09:00:00', complaint_type: 'Street Condition', status: 'Closed' }],
+      // Empty candidates for unlinked complaint 1 on second track run
+      [],
+    ];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      urls.push(new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url));
+      return new Response(JSON.stringify(responses.shift() ?? []), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const c1 = createComplaint('traffic-signal', { intersection: 'Broadway and 42nd St' });
+      updateComplaint(c1.id!, { status: 'submitted', borough: 'MANHATTAN', submittedAt: new Date('2026-03-01T12:00:00.000Z') });
+      const c2 = createComplaint('pothole', { address: '100 Main St' });
+      updateComplaint(c2.id!, { status: 'confirmed', latitude: 40.758, longitude: -73.9855, borough: 'MANHATTAN', submittedAt: new Date('2026-03-01T12:00:00.000Z') });
+
+      const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+      const out = await mgr.trackComplaints();
+
+      assert.equal(urls.length, 2);
+      // 2026-03-01T12:00Z is 07:00 EST; 24h lookback -> 2026-02-28T07:00:00 to 2026-03-04T07:00:00
+      assert.ok(urls[0].searchParams.get('$where')?.includes("'2026-02-28T07:00:00' and '2026-03-04T07:00:00'"));
+      assert.ok(out.includes('9001') && out.includes('9002'));
+      assert.equal(promptLabel(mgr.getState()), 'pick 1-2, or skip> ');
+
+      // Invalid input reprompts without advancing
+      const invalid = await mgr.processMessage('9');
+      assert.ok(invalid.includes('1 to 2'));
+      assert.equal(mgr.getState().pendingCandidateChoices?.length, 2);
+
+      // Valid pick saves nycUniqueKey/nycStatus/nycCheckedAt and advances to next complaint
+      const picked = await mgr.processMessage('2');
+      assert.ok(picked.includes('9002') && picked.includes('9003'));
+      const saved2 = getComplaint(c2.id!)!;
+      assert.equal(saved2.nycUniqueKey, '9002');
+      assert.equal(saved2.nycStatus, 'In Progress');
+      assert.ok(saved2.nycCheckedAt);
+
+      // Skip leaves second queued complaint unlinked and returns to idle
+      const skipped = await mgr.processMessage('skip');
+      assert.ok(skipped.includes('Skipped'));
+      assert.equal(getComplaint(c1.id!)!.nycUniqueKey, null);
+      assert.equal(promptLabel(mgr.getState()), '> ');
+
+      // Next track run refreshes linked complaint by unique_key
+      const refreshed = await mgr.trackComplaints();
+      assert.ok(urls[2].searchParams.get('$where') === "unique_key='9002'");
+      assert.ok(refreshed.includes('Closed'));
+      assert.equal(getComplaint(c2.id!)!.nycStatus, 'Closed');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('cancels remaining candidate selections cleanly', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify([
+      { unique_key: '8001', created_date: '2026-03-01T08:00:00', complaint_type: 'Pothole', status: 'Open', latitude: '40.7600', longitude: '-73.9855' },
+    ]), { status: 200 })) as typeof fetch;
+
+    try {
+      const c = createComplaint('pothole', { address: '100 Main St' });
+      updateComplaint(c.id!, { status: 'confirmed', latitude: 40.758, longitude: -73.9855, submittedAt: new Date('2026-03-01T12:00:00.000Z') });
+
+      const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+      await mgr.trackComplaints();
+      assert.equal(promptLabel(mgr.getState()), 'pick 1-1, or skip> ');
+
+      const cancelled = await mgr.processMessage('cancel');
+      assert.ok(cancelled.toLowerCase().includes('cancelled'));
+      assert.equal(promptLabel(mgr.getState()), '> ');
+      assert.equal(getComplaint(c.id!)!.nycUniqueKey, null);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
 });

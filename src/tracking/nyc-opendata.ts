@@ -68,6 +68,8 @@ export interface FindCandidatesOptions {
   crossStreets?: { street1: string; street2: string };
   /** Only consider requests created at or after this instant. */
   filedAfter: Date;
+  /** Hours before filedAfter to include in the created_date window (default 0). */
+  lookbackHours?: number;
   /** Size of the created_date window, in days (default 3). */
   windowDays?: number;
   limit?: number;
@@ -106,9 +108,23 @@ function crossStreetWhere(cs: { street1: string; street2: string }): string | nu
   return `${clauseFor(t1)} and ${clauseFor(t2)}`;
 }
 
-function toFloatingTimestamp(d: Date): string {
-  // Socrata floating timestamps have no timezone suffix.
-  return d.toISOString().replace(/\.\d{3}Z$/, '');
+const NYC_TIMESTAMP_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
+/** Format a Date as a Socrata floating timestamp (YYYY-MM-DDTHH:MM:SS) in America/New_York. */
+export function toFloatingTimestamp(d: Date): string {
+  const parts = Object.fromEntries(
+    NYC_TIMESTAMP_FORMATTER.formatToParts(d).map((p) => [p.type, p.value])
+  );
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`;
 }
 
 function haversineMeters(
@@ -197,9 +213,10 @@ async function fetchRows(params: Record<string, string>): Promise<SocrataRow[]> 
  */
 export async function findCandidates(opts: FindCandidatesOptions): Promise<TrackedSR[]> {
   const windowDays = opts.windowDays ?? 3;
+  const lookbackHours = opts.lookbackHours ?? 0;
   const limit = opts.limit ?? 5;
-  const start = opts.filedAfter;
-  const end = new Date(start.getTime() + windowDays * 24 * 60 * 60 * 1000);
+  const start = new Date(opts.filedAfter.getTime() - lookbackHours * 60 * 60 * 1000);
+  const end = new Date(opts.filedAfter.getTime() + windowDays * 24 * 60 * 60 * 1000);
 
   const whereParts = [
     `created_date between '${toFloatingTimestamp(start)}' and '${toFloatingTimestamp(end)}'`,

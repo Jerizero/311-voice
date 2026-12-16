@@ -4,6 +4,7 @@ import {
   escapeSoqlString,
   findCandidates,
   getStatusByUniqueKey,
+  toFloatingTimestamp,
 } from '../../src/tracking/nyc-opendata.js';
 
 const originalFetch = globalThis.fetch;
@@ -66,15 +67,15 @@ describe('findCandidates', () => {
     assert.equal(calls.length, 3);
     assert.equal(
       calls[0].searchParams.get('$where'),
-      "created_date between '2026-03-01T12:00:00' and '2026-03-04T12:00:00' and borough='MANHATTAN'"
+      "created_date between '2026-03-01T07:00:00' and '2026-03-04T07:00:00' and borough='MANHATTAN'"
     );
     assert.equal(
       calls[1].searchParams.get('$where'),
-      "created_date between '2026-03-01T12:00:00' and '2026-03-04T12:00:00' and borough='STATEN ISLAND'"
+      "created_date between '2026-03-01T07:00:00' and '2026-03-04T07:00:00' and borough='STATEN ISLAND'"
     );
     assert.equal(
       calls[2].searchParams.get('$where'),
-      "created_date between '2026-03-01T12:00:00' and '2026-03-04T12:00:00' and borough='BRONX'"
+      "created_date between '2026-03-01T07:00:00' and '2026-03-04T07:00:00' and borough='BRONX'"
     );
   });
 
@@ -168,6 +169,26 @@ describe('findCandidates', () => {
     assert.ok(!secondWhere.includes("or '1'='1"), `expected injection payload to be stripped, got: ${secondWhere}`);
     assert.ok(!secondWhere.includes("or 'x'='x"), `expected injection payload to be stripped, got: ${secondWhere}`);
     assert.ok(secondWhere.includes("'%42%'"), `expected sanitized numeric token, got: ${secondWhere}`);
+  });
+
+  it('formats floating timestamps in America/New_York across EST, EDT, and midnight', () => {
+    assert.equal(toFloatingTimestamp(new Date('2026-01-15T15:30:45.000Z')), '2026-01-15T10:30:45');
+    assert.equal(toFloatingTimestamp(new Date('2026-01-15T05:00:00.000Z')), '2026-01-15T00:00:00');
+    assert.equal(toFloatingTimestamp(new Date('2026-07-15T15:30:45.000Z')), '2026-07-15T11:30:45');
+  });
+
+  it('shifts only the lower bound earlier when lookbackHours is provided', async () => {
+    const { calls } = stubFetch([]);
+    await findCandidates({
+      filedAfter: new Date('2026-07-15T15:00:00.000Z'), // 11:00 EDT
+      lookbackHours: 24,
+      windowDays: 3,
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(
+      calls[0].searchParams.get('$where'),
+      "created_date between '2026-07-14T11:00:00' and '2026-07-18T11:00:00'"
+    );
   });
 });
 

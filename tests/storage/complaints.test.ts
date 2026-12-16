@@ -4,6 +4,7 @@ import { setupTestDb, cleanTestDb, teardownTestDb } from '../helpers/db-setup.js
 import {
   createComplaint,
   getComplaint,
+  listComplaints,
   updateComplaint,
 } from '../../src/storage/complaints.js';
 
@@ -38,5 +39,22 @@ describe('complaints storage', () => {
     assert.equal(fetched.fields.address, '123 "Quoted" St');
     assert.equal(fetched.fields.hasIssue, true);
     assert.equal(fetched.fields.notes, null);
+  });
+
+  it('filters listComplaints by single status or status array', () => {
+    const draft = createComplaint('pothole', { address: '1 A St' });
+    const submitted = createComplaint('pothole', { address: '2 B St' });
+    updateComplaint(submitted.id!, { status: 'submitted' });
+    const confirmed = createComplaint('pothole', { address: '3 C St' });
+    updateComplaint(confirmed.id!, { status: 'confirmed' });
+
+    assert.deepEqual(listComplaints({ status: 'submitted' }).map((c) => c.id), [submitted.id]);
+    assert.deepEqual(
+      listComplaints({ status: ['submitted', 'confirmed'] }).map((c) => c.id).sort(),
+      [submitted.id, confirmed.id].sort()
+    );
+    assert.deepEqual(listComplaints({ status: [] }), []);
+    assert.equal(listComplaints().length, 3);
+    assert.ok(draft.id);
   });
 });
