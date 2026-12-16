@@ -4,6 +4,7 @@ export const trafficSignalTemplate: ComplaintTemplate = {
   type: 'traffic-signal',
   displayName: 'Traffic Signal Issue',
   description: 'Report a problem with a traffic light or pedestrian signal',
+  locationField: 'intersection',
   requiredFields: [
     {
       name: 'intersection',
