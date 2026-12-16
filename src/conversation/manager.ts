@@ -11,7 +11,7 @@ import {
   buildExtractionPrompt,
   buildConfirmationSummary,
 } from './prompts.js';
-import { createComplaint, updateComplaint, listComplaints } from '../storage/complaints.js';
+import { saveComplaintDraft, updateComplaint, listComplaints } from '../storage/complaints.js';
 import { prepareHandoff, openInBrowser, formatHandoff, extractLocationValue } from '../submission/assisted.js';
 import { findCandidates, getStatusByUniqueKey, type TrackedSR } from '../tracking/nyc-opendata.js';
 import { extractCrossStreets } from '../geo/nyc-geocoder.js';
@@ -25,8 +25,15 @@ function parseServiceRequestNumber(text: string): string | null {
 }
 
 const MODEL_NAME = 'gemini-3.1-pro-preview';
+export const DEFAULT_GEMINI_TIMEOUT_MS = 30_000;
 
 export type GenerateFn = (prompt: string) => Promise<string>;
+
+export interface ConversationManagerOptions {
+  timeoutMs?: number;
+  prepareHandoff?: typeof prepareHandoff;
+  openInBrowser?: typeof openInBrowser;
+}
 
 /** Parse a JSON response from the LLM, stripping markdown fences and validating. */
 export function parseJsonResponse<T>(text: string): T | null {
@@ -43,8 +50,14 @@ export class ConversationManager {
   private generateFn: GenerateFn;
   private state: ConversationState;
   private useBrowser: boolean;
+  private timeoutMs: number;
+  private prepareHandoffFn: typeof prepareHandoff;
+  private openInBrowserFn: typeof openInBrowser;
 
-  constructor(apiKey?: string, useBrowser = true, generateFn?: GenerateFn) {
+  constructor(apiKey?: string, useBrowser = true, generateFn?: GenerateFn, options: ConversationManagerOptions = {}) {
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_GEMINI_TIMEOUT_MS;
+    this.prepareHandoffFn = options.prepareHandoff ?? prepareHandoff;
+    this.openInBrowserFn = options.openInBrowser ?? openInBrowser;
     if (generateFn) {
       this.generateFn = generateFn;
     } else {
@@ -55,7 +68,7 @@ export class ConversationManager {
       const genAI = new GoogleGenerativeAI(key);
       this.generateFn = async (prompt: string) => {
         const model = genAI.getGenerativeModel({ model: MODEL_NAME });
-        const result = await model.generateContent(prompt);
+        const result = await model.generateContent(prompt, { timeout: this.timeoutMs });
         return result.response.text();
       };
     }
@@ -71,25 +84,34 @@ export class ConversationManager {
   }
 
   private async generate(prompt: string): Promise<string> {
-    return this.generateFn(prompt);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(Object.assign(new Error(`Gemini request timed out after ${this.timeoutMs}ms`), { name: 'TimeoutError' }));
+      }, this.timeoutMs);
+    });
+    try {
+      const req = Promise.resolve().then(() => this.generateFn(prompt));
+      req.catch(() => {});
+      return await Promise.race([req, timeoutPromise]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 
   async processMessage(userMessage: string): Promise<string> {
-    this.state.messages.push({ role: 'user', content: userMessage });
-
-    if (this.state.awaitingSubmissionNumber) {
-      return this.handleSubmissionNumberResponse(userMessage);
+    const snapshot = structuredClone(this.state);
+    try {
+      this.state.messages.push({ role: 'user', content: userMessage });
+      if (this.state.awaitingSubmissionNumber) return this.handleSubmissionNumberResponse(userMessage);
+      if (this.state.awaitingConfirmation) return await this.handleConfirmationResponse(userMessage);
+      if (!this.state.currentComplaint?.type) return await this.classifyAndStart(userMessage);
+      return await this.continueGathering(userMessage);
+    } catch (error) {
+      const persistedId = this.state.pendingComplaintId;
+      this.state = { ...snapshot, pendingComplaintId: persistedId ?? snapshot.pendingComplaintId };
+      throw error;
     }
-
-    if (this.state.awaitingConfirmation) {
-      return this.handleConfirmationResponse(userMessage);
-    }
-
-    if (!this.state.currentComplaint?.type) {
-      return this.classifyAndStart(userMessage);
-    }
-
-    return this.continueGathering(userMessage);
   }
 
   private async classifyAndStart(userMessage: string): Promise<string> {
@@ -226,19 +248,14 @@ export class ConversationManager {
   private async submitComplaint(): Promise<string> {
     const type = this.state.currentComplaint!.type as ComplaintType;
 
-    const complaint = createComplaint(type, this.state.gatheredFields);
-    const packet = await prepareHandoff(type, this.state.gatheredFields);
-
-    // Persist geocoded location for later status tracking.
-    updateComplaint(complaint.id!, {
-      ...(packet.latitude !== undefined ? { latitude: packet.latitude } : {}),
-      ...(packet.longitude !== undefined ? { longitude: packet.longitude } : {}),
-      ...(packet.borough ? { borough: packet.borough } : {}),
-    });
+    const packet = await this.prepareHandoffFn(type, this.state.gatheredFields);
+    const meta = { latitude: packet.latitude, longitude: packet.longitude, borough: packet.borough };
+    const complaint = saveComplaintDraft(type, this.state.gatheredFields, meta, this.state.pendingComplaintId);
+    this.state.pendingComplaintId = complaint.id!;
 
     let browserOpened = false;
     if (this.useBrowser) {
-      browserOpened = await openInBrowser(packet.portalUrl);
+      browserOpened = await this.openInBrowserFn(packet.portalUrl);
     }
 
     const message = formatHandoff(packet, browserOpened);
@@ -246,7 +263,6 @@ export class ConversationManager {
     // Await the SR number instead of pretending the complaint was filed.
     this.state.awaitingConfirmation = false;
     this.state.awaitingSubmissionNumber = true;
-    this.state.pendingComplaintId = complaint.id!;
     this.state.messages.push({ role: 'assistant', content: message });
     return message;
   }

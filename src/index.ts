@@ -5,6 +5,7 @@ import { Command } from 'commander';
 import { ConversationManager } from './conversation/manager.js';
 import { getAllTemplates } from './complaints/templates/index.js';
 import { promptLabel } from './conversation/prompt-label.js';
+import { formatUserError } from './utils/errors.js';
 
 const program = new Command();
 
@@ -137,14 +138,18 @@ async function main() {
         try {
           console.log('\n' + (await manager.trackComplaints()));
         } catch (error) {
-          console.error('\n❌ Error:', error instanceof Error ? error.message : 'unknown');
+          console.error('\n❌', formatUserError(error));
         }
         prompt();
         return;
       }
 
       if (cmd === 'history') {
-        console.log('\n' + manager.showHistory());
+        try {
+          console.log('\n' + manager.showHistory());
+        } catch (error) {
+          console.error('\n❌', formatUserError(error));
+        }
         prompt();
         return;
       }
@@ -153,11 +158,7 @@ async function main() {
         const response = await manager.processMessage(trimmed);
         console.log('\n' + response);
       } catch (error) {
-        if (error instanceof Error) {
-          console.error('\n❌ Error:', error.message);
-        } else {
-          console.error('\n❌ An unexpected error occurred');
-        }
+        console.error('\n❌', formatUserError(error));
       }
 
       prompt();
@@ -168,6 +169,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error('\n❌', error instanceof Error ? error.message : 'unexpected error');
+  console.error('\n❌', formatUserError(error));
   process.exit(1);
 });

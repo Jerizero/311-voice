@@ -1,5 +1,7 @@
 import { getDb } from './db.js';
 import type { ComplaintData, ComplaintType, ComplaintStatus } from '../complaints/types.js';
+import { isRecord } from '../utils/http.js';
+import { logger } from '../utils/logger.js';
 
 interface DbComplaint {
   id: number;
@@ -17,12 +19,26 @@ interface DbComplaint {
   nyc_checked_at: string | null;
 }
 
+function parseComplaintFields(raw: string, id: number): Record<string, string | boolean | null> {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (isRecord(parsed)) {
+      return parsed as Record<string, string | boolean | null>;
+    }
+    logger.debug(`  → Complaint #${id} fields JSON is not an object; defaulting to {}`);
+    return {};
+  } catch (error) {
+    logger.debug(`  → Failed to parse fields JSON for complaint #${id}:`, error);
+    return {};
+  }
+}
+
 function toComplaintData(row: DbComplaint): ComplaintData {
   return {
     id: row.id,
     type: row.type as ComplaintType,
     status: row.status as ComplaintStatus,
-    fields: JSON.parse(row.fields),
+    fields: parseComplaintFields(row.fields, row.id),
     confirmationNumber: row.confirmation_number,
     createdAt: new Date(row.created_at),
     submittedAt: row.submitted_at ? new Date(row.submitted_at) : null,
@@ -46,6 +62,30 @@ export function createComplaint(
   const result = stmt.run(type, JSON.stringify(fields));
 
   return getComplaint(result.lastInsertRowid as number)!;
+}
+
+/** Atomically create or update a draft complaint with geocoded metadata, reusing existingId on retry. */
+export function saveComplaintDraft(
+  type: ComplaintType,
+  fields: Record<string, string | boolean | null>,
+  metadata: { latitude?: number; longitude?: number; borough?: string } = {},
+  existingId?: number | null
+): ComplaintData {
+  const database = getDb();
+  return database.transaction(() => {
+    if (existingId != null && getComplaint(existingId)) {
+      return updateComplaint(existingId, {
+        fields,
+        ...(metadata.latitude !== undefined ? { latitude: metadata.latitude } : {}),
+        ...(metadata.longitude !== undefined ? { longitude: metadata.longitude } : {}),
+        ...(metadata.borough ? { borough: metadata.borough } : {}),
+      })!;
+    }
+    const result = database
+      .prepare('INSERT INTO complaints (type, status, fields, latitude, longitude, borough) VALUES (?, \'draft\', ?, ?, ?, ?)')
+      .run(type, JSON.stringify(fields), metadata.latitude ?? null, metadata.longitude ?? null, metadata.borough ?? null);
+    return getComplaint(result.lastInsertRowid as number)!;
+  })();
 }
 
 export function getComplaint(id: number): ComplaintData | null {

@@ -6,6 +6,7 @@ import { homedir } from 'os';
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
 const SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'] as const;
+export const DB_BUSY_TIMEOUT_MS = 5_000;
 
 let db: DatabaseType | null = null;
 let dbPath: string | null = null;
@@ -92,7 +93,7 @@ export function getDb(): DatabaseType {
       dbPath = join(dataDir, 'complaints.db');
     }
     ensureSecureDbFile(dbPath);
-    db = new Database(dbPath);
+    db = new Database(dbPath, { timeout: DB_BUSY_TIMEOUT_MS });
     runSchema(db);
     restrictDbPermissions(dbPath);
   }
@@ -110,7 +111,7 @@ export function initDb(customPath: string): DatabaseType {
 export function initTestDb(): DatabaseType {
   closeDb();
   dbPath = ':memory:';
-  db = new Database(':memory:');
+  db = new Database(':memory:', { timeout: DB_BUSY_TIMEOUT_MS });
   runSchema(db);
   return db;
 }

@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { closeDb, getDb, initDb, initTestDb } from '../../src/storage/db.js';
+import { closeDb, DB_BUSY_TIMEOUT_MS, getDb, initDb, initTestDb } from '../../src/storage/db.js';
 
 const isWindows = process.platform === 'win32';
 
@@ -126,5 +126,13 @@ describe('database POSIX permissions', () => {
     const row = db.prepare('SELECT 1 AS ok').get() as { ok: number };
     assert.equal(row.ok, 1);
     assert.equal(existsSync(':memory:'), false);
+  });
+
+  it('configures a 5,000 ms busy timeout on getDb and initTestDb', () => {
+    const fakeHome = makeTempDir();
+    process.env.HOME = fakeHome;
+    assert.equal(getDb().pragma('busy_timeout', { simple: true }), DB_BUSY_TIMEOUT_MS);
+    assert.equal(DB_BUSY_TIMEOUT_MS, 5_000);
+    assert.equal(initTestDb().pragma('busy_timeout', { simple: true }), 5_000);
   });
 });
