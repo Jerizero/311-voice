@@ -4,7 +4,7 @@ import type {
   ConversationState,
   ConversationMessage,
 } from '../complaints/types.js';
-import { getTemplate, getAllTemplates } from '../complaints/templates/index.js';
+import { getTemplate, getAllTemplates, isValidComplaintType } from '../complaints/templates/index.js';
 import {
   buildClassificationPrompt,
   buildFollowUpPrompt,
@@ -27,6 +27,28 @@ function parseServiceRequestNumber(text: string): string | null {
 const MODEL_NAME = 'gemini-3.1-pro-preview';
 
 export type GenerateFn = (prompt: string) => Promise<string>;
+
+/** Check whether an extracted or stored field value is non-blank (accepting booleans including false). */
+function isValidFieldValue(value: unknown): value is string | boolean {
+  if (typeof value === 'boolean') return true;
+  if (typeof value === 'string') return value.trim().length > 0;
+  return false;
+}
+
+/** Keep only non-blank string and boolean entries from a parsed LLM field payload. */
+function sanitizeExtractedFields(raw: unknown): Record<string, string | boolean> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+  const sanitized: Record<string, string | boolean> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (isValidFieldValue(value)) {
+      sanitized[key] = value;
+    }
+  }
+  return sanitized;
+}
 
 /** Parse a JSON response from the LLM, stripping markdown fences and validating. */
 export function parseJsonResponse<T>(text: string): T | null {
@@ -97,16 +119,16 @@ export class ConversationManager {
     const responseText = await this.generate(prompt);
 
     const parsed = parseJsonResponse<{
-      complaintType?: ComplaintType | null;
+      complaintType?: unknown;
       confidence?: number;
-      extractedFields?: Record<string, string>;
+      extractedFields?: unknown;
       needsClarification?: boolean;
       clarificationQuestion?: string;
       intent?: 'history' | 'cancel';
       query?: string;
     }>(responseText);
 
-    if (!parsed) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return "I couldn't understand that. Could you describe what you'd like to report?";
     }
 
@@ -125,9 +147,13 @@ export class ConversationManager {
       return clarification;
     }
 
-    if (parsed.complaintType && parsed.confidence && parsed.confidence > 0.5) {
+    if (
+      isValidComplaintType(parsed.complaintType) &&
+      typeof parsed.confidence === 'number' &&
+      parsed.confidence > 0.5
+    ) {
       this.state.currentComplaint = { type: parsed.complaintType };
-      this.state.gatheredFields = parsed.extractedFields || {};
+      this.state.gatheredFields = sanitizeExtractedFields(parsed.extractedFields);
 
       if (this.hasAllRequiredFields()) {
         return this.showConfirmation();
@@ -156,10 +182,8 @@ export class ConversationManager {
     const extractPrompt = buildExtractionPrompt(template, userMessage, this.state.gatheredFields);
     const responseText = await this.generate(extractPrompt);
 
-    const extracted = parseJsonResponse<Record<string, string>>(responseText);
-    if (extracted) {
-      Object.assign(this.state.gatheredFields, extracted);
-    }
+    const extracted = parseJsonResponse<Record<string, unknown>>(responseText);
+    Object.assign(this.state.gatheredFields, sanitizeExtractedFields(extracted));
 
     if (this.hasAllRequiredFields()) {
       return this.showConfirmation();
@@ -171,11 +195,12 @@ export class ConversationManager {
   }
 
   private hasAllRequiredFields(): boolean {
-    if (!this.state.currentComplaint?.type) return false;
+    const type = this.state.currentComplaint?.type;
+    if (!isValidComplaintType(type)) return false;
 
-    const template = getTemplate(this.state.currentComplaint.type as ComplaintType);
-    return template.requiredFields.every(
-      (f) => this.state.gatheredFields[f.name] !== undefined && this.state.gatheredFields[f.name] !== null
+    const template = getTemplate(type);
+    return template.requiredFields.every((f) =>
+      isValidFieldValue(this.state.gatheredFields[f.name])
     );
   }
 
