@@ -1,6 +1,6 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadEnv } from '../../src/utils/env.js';
@@ -97,5 +97,56 @@ describe('loadEnv', () => {
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /^Warning: failed to load /);
     assert.ok(warnings[0].includes(dir));
+  });
+
+  it('logs a concise stderr warning when an existing .env file is unreadable (chmod 000)', (t) => {
+    if (process.getuid?.() === 0) {
+      t.skip('root bypasses chmod 000 read permissions');
+      return;
+    }
+    const warnings: string[] = [];
+    console.error = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '));
+    };
+    const dir = makeTempDir();
+    const envFile = join(dir, '.env');
+    writeFileSync(envFile, 'GEMINI_API_KEY=secret\n');
+    chmodSync(envFile, 0o000);
+
+    try {
+      assert.doesNotThrow(() => loadEnv(envFile));
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], /^Warning: failed to load /);
+      assert.ok(warnings[0].includes(envFile));
+    } finally {
+      chmodSync(envFile, 0o600);
+    }
+  });
+
+  it('falls back to the package root .env when cwd has no .env', () => {
+    delete process.env.GEMINI_API_KEY;
+    const emptyCwd = makeTempDir();
+    const pkgDir = makeTempDir();
+    const pkgEnv = join(pkgDir, '.env');
+    writeFileSync(pkgEnv, 'GEMINI_API_KEY=from_package_root\n');
+
+    process.chdir(emptyCwd);
+    loadEnv(undefined, pkgEnv);
+
+    assert.equal(process.env.GEMINI_API_KEY, 'from_package_root');
+  });
+
+  it('prefers cwd .env over package root .env when both exist', () => {
+    delete process.env.GEMINI_API_KEY;
+    const cwdDir = makeTempDir();
+    const pkgDir = makeTempDir();
+    writeFileSync(join(cwdDir, '.env'), 'GEMINI_API_KEY=from_cwd\n');
+    const pkgEnv = join(pkgDir, '.env');
+    writeFileSync(pkgEnv, 'GEMINI_API_KEY=from_package_root\n');
+
+    process.chdir(cwdDir);
+    loadEnv(undefined, pkgEnv);
+
+    assert.equal(process.env.GEMINI_API_KEY, 'from_cwd');
   });
 });
