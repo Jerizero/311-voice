@@ -24,13 +24,26 @@ function parseServiceRequestNumber(text: string): string | null {
   return match ? match[1] : null;
 }
 
-const HISTORY_QUERY_STOP_WORDS = new Set([
-  'show', 'me', 'my', 'list', 'find', 'get', 'see', 'view', 'check',
-  'what', 'where', 'are', 'is', 'the', 'a', 'an', 'in', 'on', 'at',
-  'for', 'of', 'about', 'from', 'to', 'with', 'all', 'recent', 'past',
-  'previous', 'complaint', 'complaints', 'report', 'reports', 'history',
-  'status', 'issue', 'issues',
-]);
+const HISTORY_QUERY_STOP_WORDS = new Set(
+  (
+    'show me my list find get see view check what what\'s where where\'s which who when how many ' +
+    'are is was were been the a an in on at for of about from to with up out ' +
+    'i i\'ve ive i\'d i\'m you it it\'s them ones have haven\'t has had did do does can could would will ' +
+    'please thanks thank tell give pull look all everything anything something any some ' +
+    'recent past previous earlier before last latest current old older already so far yet still ' +
+    'here there this that that\'s these those complaint complaints report reports reported history ' +
+    'status issue issues file filed logged made started sent'
+  ).split(' ')
+);
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesTerm(searchable: string, term: string): boolean {
+  const escaped = escapeRegExp(term);
+  return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'i').test(searchable);
+}
 
 function extractHistoryQueryTerms(query: string): string[] {
   return query
@@ -306,8 +319,8 @@ export class ConversationManager {
     return message;
   }
 
-  private handleHistoryQuery(query: string): string {
-    const trimmed = query.trim();
+  private handleHistoryQuery(query?: string): string {
+    const trimmed = query?.trim() ?? '';
     return this.showHistory(trimmed || undefined);
   }
 
@@ -371,10 +384,10 @@ export class ConversationManager {
       .toLowerCase();
 
     const normalizedRaw = rawQuery.toLowerCase();
-    if (searchable.includes(normalizedRaw)) {
+    if (matchesTerm(searchable, normalizedRaw)) {
       return true;
     }
-    return terms.every((term) => searchable.includes(term));
+    return terms.every((term) => matchesTerm(searchable, term));
   }
 
   private statusLabel(c: ComplaintData): string {

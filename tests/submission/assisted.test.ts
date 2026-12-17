@@ -261,7 +261,7 @@ describe('formatHandoff', () => {
     }
   });
 
-  it('renders non-empty collected fields above the description and omits header when empty', () => {
+  it('renders non-empty collected fields above the description without duplicating location and omits header when empty', () => {
     const emptyOutput = formatHandoff(packet, false);
     assert.ok(!emptyOutput.includes('Details to enter:'));
 
@@ -279,12 +279,37 @@ describe('formatHandoff', () => {
 
     const output = formatHandoff(withFields, false);
     assert.ok(output.includes('Details to enter:'));
-    assert.ok(output.includes('Address: 123 Main Street'));
+    assert.ok(!output.includes('- Address: 123 Main Street'), 'location already shown in step 2 should not repeat');
     assert.ok(output.includes('Noise Type: Loud Music/Party'));
     assert.ok(output.includes('Additional Details: Bass vibrating walls'));
     assert.ok(
       output.indexOf('Details to enter:') < output.indexOf('3. Paste this into the description box:'),
       'expected collected fields above copy-paste description'
     );
+  });
+
+  it('does not treat /searchable-article as a search page URL', () => {
+    const output = formatHandoff(
+      { ...packet, portalUrl: 'https://portal.311.nyc.gov/searchable-article/?id=1' },
+      true
+    );
+    assert.ok(output.includes('1. I opened the NYC 311 form in your browser.'));
+    assert.ok(!output.includes('NYC 311 search page'));
+  });
+
+  it('formats boolean handoff field values as Yes/No instead of true/false', () => {
+    const output = formatHandoff(
+      {
+        ...packet,
+        fields: [
+          { label: 'Have you contacted your landlord?', value: false as unknown as string },
+          { label: 'Recurring issue', value: true as unknown as string },
+        ],
+      },
+      false
+    );
+    assert.ok(output.includes('- Have you contacted your landlord?: No'), `got: ${output}`);
+    assert.ok(output.includes('- Recurring issue: Yes'), `got: ${output}`);
+    assert.ok(!output.includes(': false') && !output.includes(': true'));
   });
 });

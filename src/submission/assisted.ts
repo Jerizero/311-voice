@@ -125,7 +125,8 @@ export async function prepareHandoff(
   for (const f of [...template.requiredFields, ...template.optionalFields]) {
     const v = fields[f.name];
     if (v !== undefined && v !== null && String(v).trim() !== '') {
-      fieldSummary.push({ label: f.label, value: String(v) });
+      const formatted = typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v);
+      fieldSummary.push({ label: f.label, value: formatted });
     }
   }
 
@@ -247,10 +248,16 @@ export interface FormatHandoffOptions {
 /** Return true if a portal URL points to the NYC 311 search page rather than a direct article. */
 function isPortalSearchUrl(url: string): boolean {
   try {
-    return new URL(url).pathname.startsWith('/search');
+    const { pathname } = new URL(url);
+    return pathname === '/search' || pathname.startsWith('/search/');
   } catch {
     return false;
   }
+}
+
+function formatHandoffFieldValue(value: unknown): string {
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  return String(value).trim();
 }
 
 /** Render a handoff packet as the message shown to the user in the CLI. */
@@ -300,9 +307,20 @@ export function formatHandoff(
     lines.push('2. Enter the location on the form.');
   }
 
-  const nonEmptyFields = packet.fields.filter(
-    (f) => f.value !== undefined && f.value !== null && String(f.value).trim() !== ''
-  );
+  const displayedLocations = new Set<string>();
+  if (packet.locationInput) {
+    displayedLocations.add(packet.locationInput.trim().toLowerCase());
+    if (packet.formattedAddress) {
+      displayedLocations.add(packet.formattedAddress.trim().toLowerCase());
+    }
+  }
+
+  const nonEmptyFields = packet.fields
+    .map((f) => ({
+      label: f.label,
+      value: f.value !== undefined && f.value !== null ? formatHandoffFieldValue(f.value) : '',
+    }))
+    .filter((f) => f.value !== '' && !displayedLocations.has(f.value.toLowerCase()));
   if (nonEmptyFields.length > 0) {
     lines.push('   Details to enter:');
     for (const field of nonEmptyFields) {

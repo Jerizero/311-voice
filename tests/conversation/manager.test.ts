@@ -123,8 +123,9 @@ describe('ConversationManager', () => {
 
     assert.ok(response.includes('NYC 311 search page'), `got: ${response}`);
     assert.ok(response.includes(PORTAL_URLS['noise-residential']), `got: ${response}`);
+    assert.ok(response.includes('742 Evergreen Terrace'), `got: ${response}`);
     assert.ok(response.includes('Details to enter:'), `got: ${response}`);
-    assert.ok(response.includes('Address: 742 Evergreen Terrace'), `got: ${response}`);
+    assert.ok(!response.includes('- Address: 742 Evergreen Terrace'), `location should not duplicate under Details to enter: ${response}`);
     assert.ok(response.includes('Type of noise: Loud music/party'), `got: ${response}`);
     assert.ok(response.includes('Additional details: Started after midnight'), `got: ${response}`);
   });
@@ -204,6 +205,35 @@ describe('ConversationManager', () => {
     const noMatches = await mgr.processMessage('show my Queens complaints');
     assert.ok(noMatches.includes('Queens'), `got: ${noMatches}`);
     assert.ok(noMatches.includes('history'), `got: ${noMatches}`);
+  });
+
+  it('handleHistoryQuery shows full unfiltered list for generic phrasings and missing query', async () => {
+    createComplaint('blocked-sidewalk', { location: '250 Broadway', obstructionType: 'Construction equipment' });
+    createComplaint('pothole', { location: '88 Flatbush Ave', additionalDetails: 'Deep crater in bike lane' });
+
+    const cases = [
+      { msg: 'what have I filed?', res: { intent: 'history', query: 'what have I filed?' } },
+      { msg: 'show my complaint history please', res: { intent: 'history', query: 'show my complaint history please' } },
+      { msg: "list everything I've reported", res: { intent: 'history', query: "list everything I've reported" } },
+      { msg: 'history', res: { intent: 'history', query: '' } },
+      { msg: 'my complaints', res: { intent: 'history' } },
+    ];
+    const mgr = new ConversationManager(undefined, false, mockGenerate(cases.map((c) => JSON.stringify(c.res))));
+
+    for (const { msg } of cases) {
+      const output = await mgr.processMessage(msg);
+      assert.ok(output.includes('Your recent complaints:'), `expected unfiltered list for "${msg}", got: ${output}`);
+      assert.ok(output.includes('250 Broadway') && output.includes('88 Flatbush Ave'), `got: ${output}`);
+    }
+  });
+
+  it('showHistory uses word-boundary matching so short terms do not match substrings', () => {
+    createComplaint('blocked-sidewalk', { location: '250 Broadway', obstructionType: 'Construction equipment' });
+    createComplaint('blocked-sidewalk', { location: '5th Ave and 34th St', obstructionType: 'Dumpster' });
+
+    const output = new ConversationManager(undefined, false, mockGenerate([])).showHistory('st');
+    assert.ok(output.includes('5th Ave and 34th St'), `got: ${output}`);
+    assert.ok(!output.includes('250 Broadway'), `should not match "st" inside "Construction": ${output}`);
   });
 
 });
