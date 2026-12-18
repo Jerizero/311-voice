@@ -2,7 +2,6 @@ import type { ComplaintTemplate, ComplaintType, Field } from '../complaints/type
 import { getTemplate, isValidComplaintType } from '../complaints/templates/index.js';
 
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
 export type FieldValue = string | boolean | null;
 export type ValidatedClassification =
   | { kind: 'history'; query: string }
@@ -11,15 +10,15 @@ export type ValidatedClassification =
   | { kind: 'complaint'; complaintType: ComplaintType; confidence: number; extractedFields: Record<string, string | boolean> }
   | { kind: 'unclassified' };
 
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
+export const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
-}
-
-export function isPrimitiveFieldValue(value: unknown): value is FieldValue {
-  return value === null || typeof value === 'string' || typeof value === 'boolean';
-}
+};
+export const isPrimitiveFieldValue = (value: unknown): value is FieldValue => value === null || typeof value === 'string' || typeof value === 'boolean';
+export const hasAllRequiredTemplateFields = (template: ComplaintTemplate, fields: Record<string, unknown>): boolean =>
+  isPlainObject(fields) && template.requiredFields.every((f) => sanitizeFieldValue(f, fields[f.name]) !== undefined);
+const buildFieldMap = (template: ComplaintTemplate): Map<string, Field> => new Map([...template.requiredFields, ...template.optionalFields].map((f) => [f.name, f]));
 
 export function sanitizeFieldValue(field: Field, value: unknown): string | boolean | undefined {
   if (field.type === 'boolean') {
@@ -32,16 +31,7 @@ export function sanitizeFieldValue(field: Field, value: unknown): string | boole
   const trimmed = value.trim();
   if (!trimmed) return undefined;
   if (field.type === 'text') return trimmed;
-  if (field.type === 'select') return !field.options?.length ? trimmed : field.options.find((o) => o.toLowerCase() === trimmed.toLowerCase());
-  return undefined;
-}
-
-export function hasAllRequiredTemplateFields(template: ComplaintTemplate, fields: Record<string, unknown>): boolean {
-  return isPlainObject(fields) && template.requiredFields.every((f) => sanitizeFieldValue(f, fields[f.name]) !== undefined);
-}
-
-function buildFieldMap(template: ComplaintTemplate): Map<string, Field> {
-  return new Map([...template.requiredFields, ...template.optionalFields].map((f) => [f.name, f]));
+  return field.type === 'select' ? (!field.options?.length ? trimmed : field.options.find((o) => o.toLowerCase() === trimmed.toLowerCase())) : undefined;
 }
 
 export function sanitizeExtractedFields(template: ComplaintTemplate, raw: unknown): Record<string, string | boolean> {
@@ -56,12 +46,7 @@ export function sanitizeExtractedFields(template: ComplaintTemplate, raw: unknow
   return clean;
 }
 
-export function mergeValidatedFields(
-  existing: Record<string, FieldValue>,
-  template: ComplaintTemplate,
-  rawExtracted: unknown,
-  allowClear = true
-): Record<string, FieldValue> {
+export function mergeValidatedFields(existing: Record<string, FieldValue>, template: ComplaintTemplate, rawExtracted: unknown, allowClear = true): Record<string, FieldValue> {
   const fieldMap = buildFieldMap(template);
   const next: Record<string, FieldValue> = {};
   if (isPlainObject(existing)) {
@@ -73,12 +58,9 @@ export function mergeValidatedFields(
     for (const key of Object.keys(rawExtracted)) {
       if (DANGEROUS_KEYS.has(key) || !fieldMap.has(key)) continue;
       const val = rawExtracted[key];
-      if (val === null || (typeof val === 'string' && !val.trim())) {
-        if (allowClear) delete next[key];
-      } else {
-        const sanitized = sanitizeFieldValue(fieldMap.get(key)!, val);
-        if (sanitized !== undefined) next[key] = sanitized;
-      }
+      if (val === null || (typeof val === 'string' && !val.trim())) { if (allowClear) delete next[key]; continue; }
+      const sanitized = sanitizeFieldValue(fieldMap.get(key)!, val);
+      if (sanitized !== undefined) next[key] = sanitized;
     }
   }
   return next;
