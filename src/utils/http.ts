@@ -52,7 +52,11 @@ async function readResponseText(response: Response, maxBytes: number, label: str
     }
     chunks.push(decoder.decode());
   } finally {
-    reader.releaseLock();
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore if the reader lock was already released (e.g. after cancel()).
+    }
   }
 
   return chunks.join('');

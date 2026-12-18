@@ -188,4 +188,41 @@ describe('fetchJson', () => {
       /NYC API returned invalid JSON/
     );
   });
+
+  it('preserves size-limit error when reader.releaseLock throws after cancel', async () => {
+    let cancelled = false;
+    let releaseLockCalled = false;
+    const chunk = new TextEncoder().encode('x'.repeat(25));
+    const fakeResponse = {
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      headers: new Headers(),
+      body: {
+        getReader() {
+          return {
+            async read() {
+              return { done: false, value: chunk };
+            },
+            async cancel() {
+              cancelled = true;
+            },
+            releaseLock() {
+              releaseLockCalled = true;
+              throw new TypeError('Reader lock already released');
+            },
+          };
+        },
+      },
+    } as unknown as Response;
+
+    globalThis.fetch = (async () => fakeResponse) as typeof fetch;
+
+    await assert.rejects(
+      () => fetchJson('https://example.test/release-throws', { maxBytes: 20, label: 'NYC Open Data', validate: (d) => d }),
+      /NYC Open Data response exceeded 20 bytes/
+    );
+    assert.equal(cancelled, true);
+    assert.equal(releaseLockCalled, true);
+  });
 });
