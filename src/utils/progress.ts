@@ -82,7 +82,7 @@ export function progressLabelForMessage(state: ConversationState, input: string)
     return 'Thinking...';
   }
 
-  if (state.currentComplaint?.type && (lower === 'cancel' || lower === 'nevermind' || lower === 'never mind')) {
+  if (lower === 'cancel' || lower === 'nevermind' || lower === 'never mind') {
     return null;
   }
 

@@ -93,6 +93,12 @@ export class ConversationManager {
   }
 
   private async classifyAndStart(userMessage: string): Promise<string> {
+    const lower = userMessage.toLowerCase().trim();
+    if (lower === 'cancel' || lower === 'nevermind' || lower === 'never mind') {
+      this.reset();
+      return 'Okay, cancelled. What would you like to do?';
+    }
+
     const prompt = buildClassificationPrompt(userMessage, this.state.messages);
     const responseText = await this.generate(prompt);
 
@@ -147,7 +153,7 @@ export class ConversationManager {
   private async continueGathering(userMessage: string): Promise<string> {
     const template = getTemplate(this.state.currentComplaint!.type as ComplaintType);
 
-    const lower = userMessage.toLowerCase();
+    const lower = userMessage.toLowerCase().trim();
     if (lower === 'cancel' || lower === 'nevermind' || lower === 'never mind') {
       this.reset();
       return 'Okay, cancelled. What would you like to do?';

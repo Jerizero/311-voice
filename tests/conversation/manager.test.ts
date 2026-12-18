@@ -140,4 +140,16 @@ describe('ConversationManager', () => {
     }
   });
 
+  it('handles cancel and nevermind locally when no complaint is active', async () => {
+    let llmCalls = 0;
+    const mgr = new ConversationManager(undefined, false, async () => {
+      llmCalls += 1;
+      throw new Error('LLM should not be called for local cancel');
+    });
+    for (const input of ['cancel', '  nevermind  ', 'never mind']) {
+      assert.equal(await mgr.processMessage(input), 'Okay, cancelled. What would you like to do?');
+    }
+    assert.equal(llmCalls, 0);
+  });
+
 });

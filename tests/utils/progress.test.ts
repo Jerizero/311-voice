@@ -134,4 +134,11 @@ describe('progressLabelForMessage', () => {
     assert.equal(progressLabelForMessage(gathering, 'it is on the sidewalk'), 'Thinking...');
     assert.equal(progressLabelForMessage(gathering, 'nevermind'), null);
   });
+
+  it('returns null for cancel/nevermind even when no complaint is active', () => {
+    assert.equal(progressLabelForMessage(baseState, 'cancel'), null);
+    assert.equal(progressLabelForMessage(baseState, 'nevermind'), null);
+    assert.equal(progressLabelForMessage(baseState, 'never mind'), null);
+    assert.equal(progressLabelForMessage(baseState, '  CANCEL  '), null);
+  });
 });
