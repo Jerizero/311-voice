@@ -6,6 +6,8 @@ process.env.GEO_OFFLINE = '1';
 
 import { setupTestDb, cleanTestDb, teardownTestDb } from '../helpers/db-setup.js';
 import { ConversationManager, parseJsonResponse } from '../../src/conversation/manager.js';
+import { promptLabel } from '../../src/conversation/prompt-label.js';
+import { getTemplate } from '../../src/complaints/templates/index.js';
 import { listComplaints } from '../../src/storage/complaints.js';
 import {
   mockGenerate,
@@ -102,6 +104,148 @@ describe('ConversationManager', () => {
     const drafts = listComplaints({ status: 'draft' });
     assert.equal(drafts.length, 1);
     assert.equal(drafts[0].confirmationNumber, null);
+  });
+
+  it('rejects unknown complaintType without mutating state or crashing promptLabel', async () => {
+    const gen = mockGenerate([
+      JSON.stringify({
+        complaintType: 'alien-invasion',
+        confidence: 0.95,
+        extractedFields: { address: '123 Main Street' },
+      }),
+    ]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    const response = await mgr.processMessage('something weird happened');
+    assert.ok(response.includes('I can help you file these types of complaints:'), `got: ${response}`);
+    assert.equal(mgr.getState().currentComplaint, null);
+    assert.deepEqual(mgr.getState().gatheredFields, {});
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+    assert.equal(promptLabel(mgr.getState()), '> ');
+  });
+
+  it('rejects prototype property names as complaintType', async () => {
+    for (const protoKey of ['constructor', 'toString']) {
+      const gen = mockGenerate([
+        JSON.stringify({
+          complaintType: protoKey,
+          confidence: 0.99,
+          extractedFields: { address: '123 Main Street' },
+        }),
+      ]);
+      const mgr = new ConversationManager(undefined, false, gen);
+
+      const response = await mgr.processMessage('test prototype key');
+      assert.ok(response.includes('I can help you file these types of complaints:'), `got: ${response}`);
+      assert.equal(mgr.getState().currentComplaint, null);
+      assert.deepEqual(mgr.getState().gatheredFields, {});
+      assert.equal(promptLabel(mgr.getState()), '> ');
+    }
+  });
+
+  it('rejects blank and whitespace-only required strings during classification', async () => {
+    const gen = mockGenerate([
+      JSON.stringify({
+        complaintType: 'snow-ice',
+        confidence: 0.95,
+        extractedFields: {
+          address: '123 Main Street',
+          locationType: '   ',
+        },
+      }),
+      FOLLOW_UP_LOCATION,
+    ]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    const response = await mgr.processMessage('snow at 123 Main Street');
+    assert.equal(response, FOLLOW_UP_LOCATION);
+    assert.equal(mgr.getState().currentComplaint?.type, 'snow-ice');
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+    assert.deepEqual(mgr.getState().gatheredFields, { address: '123 Main Street' });
+  });
+
+  it('ignores blank, null, and non-object extracted payloads during follow-up without overwriting valid fields', async () => {
+    const gen = mockGenerate([
+      CLASSIFY_SNOW_ICE_PARTIAL,
+      FOLLOW_UP_LOCATION,
+      JSON.stringify({ address: '   ', locationType: '' }),
+      FOLLOW_UP_LOCATION,
+      JSON.stringify(['not', 'an', 'object']),
+      FOLLOW_UP_LOCATION,
+      JSON.stringify({ address: null, locationType: 'Sidewalk' }),
+    ]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    await mgr.processMessage('Snow at 456 Broadway');
+    assert.deepEqual(mgr.getState().gatheredFields, { address: '456 Broadway' });
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+
+    // Blank strings must not overwrite address or satisfy locationType
+    await mgr.processMessage('not sure');
+    assert.deepEqual(mgr.getState().gatheredFields, { address: '456 Broadway' });
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+
+    // Non-object JSON payload must not crash or clear gathered fields
+    await mgr.processMessage('still not sure');
+    assert.deepEqual(mgr.getState().gatheredFields, { address: '456 Broadway' });
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+
+    // Null address must not overwrite existing address, while valid locationType completes the draft
+    await mgr.processMessage('it is on the sidewalk');
+    assert.deepEqual(mgr.getState().gatheredFields, {
+      address: '456 Broadway',
+      locationType: 'Sidewalk',
+    });
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+  });
+
+  it('preserves boolean false field values and accepts them in required-field completeness checks', async () => {
+    const gen = mockGenerate([
+      JSON.stringify({
+        complaintType: 'heat-hot-water',
+        confidence: 0.95,
+        extractedFields: {
+          buildingAddress: '789 Park Ave',
+          apartmentNumber: '4B',
+          issueType: 'Heat',
+          scope: 'My apartment only',
+          landlordContacted: false,
+        },
+      }),
+    ]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    await mgr.processMessage('No heat in apt 4B at 789 Park Ave, have not contacted landlord');
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+    assert.equal(mgr.getState().gatheredFields.landlordContacted, false);
+
+    // Also verify a required boolean field set to false passes hasAllRequiredFields
+    const snowTemplate = getTemplate('snow-ice');
+    snowTemplate.requiredFields.push({
+      name: 'isCorner',
+      label: 'Corner lot',
+      required: true,
+      type: 'boolean',
+    });
+    try {
+      const genBool = mockGenerate([
+        JSON.stringify({
+          complaintType: 'snow-ice',
+          confidence: 0.95,
+          extractedFields: {
+            address: '123 Main Street',
+            locationType: 'Sidewalk',
+            isCorner: false,
+          },
+        }),
+      ]);
+      const mgrBool = new ConversationManager(undefined, false, genBool);
+      await mgrBool.processMessage('Ice on sidewalk at 123 Main Street, not a corner');
+      assert.equal(mgrBool.getState().awaitingConfirmation, true);
+      assert.equal(mgrBool.getState().gatheredFields.isCorner, false);
+    } finally {
+      snowTemplate.requiredFields.pop();
+    }
   });
 
   it('throws when constructed without generateFn and no API key is available', () => {
