@@ -288,15 +288,40 @@ describe('ConversationManager', () => {
       srInput: '311-27497400',
     });
     assert.equal(parseDraftCommand('log 3 311 27497400')?.type, 'usage');
+    assert.equal(parseDraftCommand('log 3 sr 27497400')?.type, 'usage');
+    assert.equal(parseDraftCommand('log 3 sr 311-27497400')?.type, 'usage');
 
     // Free text and incomplete/non-ID phrases fall through to processMessage
     assert.equal(parseDraftCommand('log'), null);
     assert.equal(parseDraftCommand('log blocking sidewalk'), null);
     assert.equal(parseDraftCommand('log 3 feet wide'), null);
+    assert.equal(parseDraftCommand('log 3 blocks from 10001'), null);
     assert.equal(parseDraftCommand('delete'), null);
     assert.equal(parseDraftCommand('delete that'), null);
     assert.equal(parseDraftCommand('resume later'), null);
     assert.equal(parseDraftCommand('resume 0'), null);
+  });
+
+  it('logDraftSubmission resets awaitingSubmissionNumber state when logging the pending resumed draft', async () => {
+    const draft = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
+    const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+
+    await mgr.resumeDraft(draft.id!);
+    assert.equal(mgr.getState().awaitingSubmissionNumber, true);
+    assert.equal(mgr.getState().pendingComplaintId, draft.id);
+
+    // Invalid SR keeps the session awaiting an SR number
+    const bad = mgr.logDraftSubmission(draft.id!, 'not-an-sr');
+    assert.ok(bad.toLowerCase().includes('invalid sr'));
+    assert.equal(mgr.getState().awaitingSubmissionNumber, true);
+    assert.equal(mgr.getState().pendingComplaintId, draft.id);
+
+    // Valid SR marks submitted and exits the pending SR prompt
+    const ok = mgr.logDraftSubmission(draft.id!, '311-27497400');
+    assert.ok(ok.includes('311-27497400'));
+    assert.equal(mgr.getState().awaitingSubmissionNumber, false);
+    assert.equal(mgr.getState().pendingComplaintId, null);
+    assert.equal(getComplaint(draft.id!)?.status, 'submitted');
   });
 
 });

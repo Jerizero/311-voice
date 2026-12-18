@@ -42,7 +42,7 @@ export type DraftCommand =
   | { type: 'resume'; id?: number }
   | { type: 'log'; id: number; srInput: string }
   | { type: 'delete'; id: number }
-  | { type: 'usage'; message: string };
+  | { type: 'usage'; message: string; id?: number };
 
 /**
  * Parse a direct draft CLI command only when its verb, arity, and ID argument are valid,
@@ -64,8 +64,11 @@ export function parseDraftCommand(input: string): DraftCommand | null {
   }
   if (verb === 'log' && id !== null) {
     if (parts.length === 3) return { type: 'log', id, srInput: parts[2] };
-    if (parts.length === 4 && /^311-?$/i.test(parts[2]) && /^\d{5,}$/.test(parts[3])) {
-      return { type: 'usage', message: 'Usage: log <id> <sr> (e.g. "log 3 311-27497400")' };
+    const hasSplitSr =
+      (parts.length === 4 && /^311-?$/i.test(parts[2]) && /^\d{5,}$/.test(parts[3])) ||
+      (parts.length >= 4 && parts.slice(2).some((token) => /^(311-\d{5,}|\d{7,})$/i.test(token)));
+    if (hasSplitSr) {
+      return { type: 'usage', id, message: 'Usage: log <id> <sr> (e.g. "log 3 311-27497400")' };
     }
   }
   return null;
@@ -441,6 +444,10 @@ export class ConversationManager {
       confirmationNumber: srNumber,
       submittedAt: new Date(),
     });
+
+    if (this.state.awaitingSubmissionNumber && this.state.pendingComplaintId === id) {
+      this.reset();
+    }
 
     return (
       `Filed and logged (#${id}, SR ${srNumber}).\n` +
