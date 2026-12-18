@@ -5,6 +5,7 @@ import { Command } from 'commander';
 import { ConversationManager } from './conversation/manager.js';
 import { getAllTemplates } from './complaints/templates/index.js';
 import { promptLabel } from './conversation/prompt-label.js';
+import { withProgress, progressLabelForMessage } from './utils/progress.js';
 
 const program = new Command();
 
@@ -135,7 +136,8 @@ async function main() {
 
       if (cmd === 'track') {
         try {
-          console.log('\n' + (await manager.trackComplaints()));
+          const result = await withProgress('Checking NYC Open Data...', () => manager.trackComplaints());
+          console.log('\n' + result);
         } catch (error) {
           console.error('\n❌ Error:', error instanceof Error ? error.message : 'unknown');
         }
@@ -150,7 +152,10 @@ async function main() {
       }
 
       try {
-        const response = await manager.processMessage(trimmed);
+        const progressLabel = progressLabelForMessage(state, trimmed);
+        const response = progressLabel
+          ? await withProgress(progressLabel, () => manager.processMessage(trimmed))
+          : await manager.processMessage(trimmed);
         console.log('\n' + response);
       } catch (error) {
         if (error instanceof Error) {
