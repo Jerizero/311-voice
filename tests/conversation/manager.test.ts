@@ -147,24 +147,43 @@ describe('ConversationManager', () => {
     assert.ok(updated.includes('"yes"'), `got: ${updated}`);
   });
 
-  it('reports no change on empty JSON edit instead of repeating confirmation', async () => {
+  it('allows confirming with yes directly after typing edit', async () => {
+    const gen = mockGenerate([CLASSIFY_SNOW_ICE]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    await mgr.processMessage('Ice on sidewalk at 123 Main Street');
+    await mgr.processMessage('edit');
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+
+    const response = await mgr.processMessage('yes');
+    assert.ok(response.toLowerCase().includes('ready to file'), `got: ${response}`);
+    assert.ok(mgr.getState().awaitingSubmissionNumber);
+    assert.ok(mgr.getState().pendingComplaintId !== null);
+  });
+
+  it('reports no change on empty JSON edit and returns to confirmation so yes still submits', async () => {
     const gen = mockGenerate([CLASSIFY_SNOW_ICE, '{}']);
     const mgr = new ConversationManager(undefined, false, gen);
 
     await mgr.processMessage('Ice on sidewalk at 123 Main Street');
     await mgr.processMessage('edit');
 
-    const response = await mgr.processMessage('make it better');
-    assert.equal(mgr.getState().awaitingConfirmation, false);
+    const response = await mgr.processMessage('looks good');
+    assert.equal(mgr.getState().awaitingConfirmation, true);
     assert.ok(response.toLowerCase().includes('no details were changed'), `got: ${response}`);
     assert.ok(response.includes('Address or intersection'), `got: ${response}`);
     assert.ok(response.includes('Location type'), `got: ${response}`);
+    assert.ok(response.includes('"yes"'), `got: ${response}`);
     assert.ok(response.includes('"cancel"'), `got: ${response}`);
     const lastMessage = mgr.getState().messages.at(-1);
     assert.deepEqual(lastMessage, { role: 'assistant', content: response });
+
+    const submitResp = await mgr.processMessage('yes');
+    assert.ok(submitResp.toLowerCase().includes('ready to file'), `got: ${submitResp}`);
+    assert.ok(mgr.getState().awaitingSubmissionNumber);
   });
 
-  it('reports no change on malformed edit response', async () => {
+  it('reports no change on malformed edit response and restores confirmation', async () => {
     const gen = mockGenerate([CLASSIFY_SNOW_ICE, MALFORMED_RESPONSE]);
     const mgr = new ConversationManager(undefined, false, gen);
 
@@ -172,9 +191,10 @@ describe('ConversationManager', () => {
     await mgr.processMessage('edit');
 
     const response = await mgr.processMessage('change something');
-    assert.equal(mgr.getState().awaitingConfirmation, false);
+    assert.equal(mgr.getState().awaitingConfirmation, true);
     assert.ok(response.toLowerCase().includes('no details were changed'), `got: ${response}`);
     assert.ok(response.includes('Address or intersection'), `got: ${response}`);
+    assert.ok(response.includes('"yes"'), `got: ${response}`);
     assert.ok(response.includes('"cancel"'), `got: ${response}`);
     assert.deepEqual(mgr.getState().messages.at(-1), { role: 'assistant', content: response });
   });
@@ -191,17 +211,17 @@ describe('ConversationManager', () => {
     await mgr.processMessage('edit');
 
     const unknownResp = await mgr.processMessage('something unrelated');
-    assert.equal(mgr.getState().awaitingConfirmation, false);
+    assert.equal(mgr.getState().awaitingConfirmation, true);
     assert.ok(unknownResp.toLowerCase().includes('no details were changed'), `got: ${unknownResp}`);
     assert.equal(mgr.getState().gatheredFields.unknownField, undefined);
 
     const sameResp = await mgr.processMessage('keep it 123 Main Street on the Sidewalk');
-    assert.equal(mgr.getState().awaitingConfirmation, false);
+    assert.equal(mgr.getState().awaitingConfirmation, true);
     assert.ok(sameResp.toLowerCase().includes('no details were changed'), `got: ${sameResp}`);
     assert.ok(sameResp.includes('Address or intersection'), `got: ${sameResp}`);
   });
 
-  it('reports no change on a free-form message at confirmation that extracts no update', async () => {
+  it('reports no change on a free-form message at confirmation and still allows yes to submit', async () => {
     const gen = mockGenerate([CLASSIFY_SNOW_ICE, '{}']);
     const mgr = new ConversationManager(undefined, false, gen);
 
@@ -209,11 +229,82 @@ describe('ConversationManager', () => {
     assert.equal(mgr.getState().awaitingConfirmation, true);
 
     const response = await mgr.processMessage('wait a second');
-    assert.equal(mgr.getState().awaitingConfirmation, false);
+    assert.equal(mgr.getState().awaitingConfirmation, true);
     assert.ok(response.toLowerCase().includes('no details were changed'), `got: ${response}`);
     assert.ok(response.includes('Address or intersection'), `got: ${response}`);
+    assert.ok(response.includes('"yes"'), `got: ${response}`);
     assert.ok(response.includes('"cancel"'), `got: ${response}`);
     assert.deepEqual(mgr.getState().messages.at(-1), { role: 'assistant', content: response });
+
+    const submitResp = await mgr.processMessage('yes');
+    assert.ok(submitResp.toLowerCase().includes('ready to file'), `got: ${submitResp}`);
+    assert.ok(mgr.getState().awaitingSubmissionNumber);
+  });
+
+  it('allows clearing a set optional field with null while ignoring null on required or unset fields', async () => {
+    const gen = mockGenerate([
+      JSON.stringify({
+        complaintType: 'snow-ice',
+        confidence: 0.95,
+        extractedFields: {
+          address: '123 Main Street',
+          locationType: 'Sidewalk',
+          extendedArea: 'Two blocks',
+        },
+        needsClarification: false,
+      }),
+      JSON.stringify({ extendedArea: null }),
+      JSON.stringify({ address: null, extendedArea: null }),
+    ]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    const initial = await mgr.processMessage('Ice on sidewalk at 123 Main Street for two blocks');
+    assert.ok(initial.includes('Two blocks'));
+
+    await mgr.processMessage('edit');
+    const cleared = await mgr.processMessage('remove the extended area');
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+    assert.equal(mgr.getState().gatheredFields.extendedArea, undefined);
+    assert.ok(!cleared.includes('Two blocks'), `expected cleared optional field: ${cleared}`);
+    assert.ok(!cleared.toLowerCase().includes('no details were changed'), `got: ${cleared}`);
+
+    await mgr.processMessage('edit');
+    const ignored = await mgr.processMessage('clear address and extended area');
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+    assert.equal(mgr.getState().gatheredFields.address, '123 Main Street');
+    assert.ok(ignored.toLowerCase().includes('no details were changed'), `got: ${ignored}`);
+  });
+
+  it('accepts booleans only for boolean-typed fields', async () => {
+    const gen = mockGenerate([
+      JSON.stringify({
+        complaintType: 'heat-hot-water',
+        confidence: 0.95,
+        extractedFields: {
+          buildingAddress: '100 First Ave',
+          apartmentNumber: '3B',
+          issueType: 'Heat',
+          scope: 'My apartment only',
+        },
+        needsClarification: false,
+      }),
+      JSON.stringify({ buildingAddress: true }),
+      JSON.stringify({ landlordContacted: true }),
+    ]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    await mgr.processMessage('No heat in apt 3B at 100 First Ave');
+    await mgr.processMessage('edit');
+
+    const badType = await mgr.processMessage('set building address to true');
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+    assert.equal(mgr.getState().gatheredFields.buildingAddress, '100 First Ave');
+    assert.ok(badType.toLowerCase().includes('no details were changed'), `got: ${badType}`);
+
+    const goodType = await mgr.processMessage('I already contacted my landlord');
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+    assert.equal(mgr.getState().gatheredFields.landlordContacted, true);
+    assert.ok(!goodType.toLowerCase().includes('no details were changed'), `got: ${goodType}`);
   });
 
 });

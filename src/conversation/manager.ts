@@ -154,8 +154,12 @@ export class ConversationManager {
     }
 
     const isEditTurn = this.hasAllRequiredFields();
+    if (isEditTurn && (lower === 'yes' || lower === 'submit' || lower === 'confirm')) {
+      return this.submitComplaint();
+    }
+
     const templateFields = [...template.requiredFields, ...template.optionalFields];
-    const validFieldNames = new Set(templateFields.map((f) => f.name));
+    const fieldByName = new Map(templateFields.map((f) => [f.name, f]));
 
     const extractPrompt = buildExtractionPrompt(template, userMessage, this.state.gatheredFields);
     const responseText = await this.generate(extractPrompt);
@@ -164,8 +168,21 @@ export class ConversationManager {
     let changed = false;
     if (extracted && typeof extracted === 'object' && !Array.isArray(extracted)) {
       for (const [key, value] of Object.entries(extracted)) {
-        if (!validFieldNames.has(key)) continue;
-        if (value === null || value === undefined) continue;
+        const field = fieldByName.get(key);
+        if (!field) continue;
+        if (value === undefined) continue;
+        if (value === null) {
+          if (
+            !field.required &&
+            this.state.gatheredFields[key] !== undefined &&
+            this.state.gatheredFields[key] !== null
+          ) {
+            delete this.state.gatheredFields[key];
+            changed = true;
+          }
+          continue;
+        }
+        if (typeof value === 'boolean' && field.type !== 'boolean') continue;
         if (typeof value === 'string' && value.trim() === '') continue;
         if (typeof value !== 'string' && typeof value !== 'boolean') continue;
 
@@ -178,9 +195,10 @@ export class ConversationManager {
 
     if (isEditTurn && !changed) {
       const fieldLabels = templateFields.map((f) => f.label).join(', ');
+      const summary = buildConfirmationSummary(template, this.state.gatheredFields);
       const noChangeMessage =
-        `No details were changed. You can update: ${fieldLabels}. ` +
-        `Please restate what you'd like to change, or type "cancel" to drop this complaint.`;
+        `No details were changed. You can update: ${fieldLabels}.\n${summary}`;
+      this.state.awaitingConfirmation = true;
       this.state.messages.push({ role: 'assistant', content: noChangeMessage });
       return noChangeMessage;
     }
