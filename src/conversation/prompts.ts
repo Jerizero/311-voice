@@ -1,5 +1,5 @@
-import type { ComplaintType, ComplaintTemplate, ConversationMessage } from '../complaints/types.js';
-import { getAllTemplates, getTemplate } from '../complaints/templates/index.js';
+import type { ComplaintTemplate, ConversationMessage } from '../complaints/types.js';
+import { getAllTemplates } from '../complaints/templates/index.js';
 
 export function buildClassificationPrompt(userMessage: string, history: ConversationMessage[]): string {
   const templateInfo = getAllTemplates()
