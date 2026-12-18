@@ -38,6 +38,39 @@ export function parseComplaintId(token: string): number | null {
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
+export type DraftCommand =
+  | { type: 'resume'; id?: number }
+  | { type: 'log'; id: number; srInput: string }
+  | { type: 'delete'; id: number }
+  | { type: 'usage'; message: string };
+
+/**
+ * Parse a direct draft CLI command only when its verb, arity, and ID argument are valid,
+ * letting natural-language replies (e.g. "log blocking sidewalk", "delete that") fall through.
+ */
+export function parseDraftCommand(input: string): DraftCommand | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split(/\s+/);
+  const verb = parts[0].toLowerCase();
+  const id = parts.length >= 2 ? parseComplaintId(parts[1]) : null;
+
+  if (verb === 'resume') {
+    if (parts.length === 1) return { type: 'resume' };
+    return parts.length === 2 && id !== null ? { type: 'resume', id } : null;
+  }
+  if (verb === 'delete') {
+    return parts.length === 2 && id !== null ? { type: 'delete', id } : null;
+  }
+  if (verb === 'log' && id !== null) {
+    if (parts.length === 3) return { type: 'log', id, srInput: parts[2] };
+    if (parts.length === 4 && /^311-?$/i.test(parts[2]) && /^\d{5,}$/.test(parts[3])) {
+      return { type: 'usage', message: 'Usage: log <id> <sr> (e.g. "log 3 311-27497400")' };
+    }
+  }
+  return null;
+}
+
 const MODEL_NAME = 'gemini-3.1-pro-preview';
 
 export type GenerateFn = (prompt: string) => Promise<string>;

@@ -9,6 +9,7 @@ import {
   ConversationManager,
   parseJsonResponse,
   parseComplaintId,
+  parseDraftCommand,
 } from '../../src/conversation/manager.js';
 import {
   createComplaint,
@@ -275,6 +276,27 @@ describe('ConversationManager', () => {
     assert.ok(withDraft.includes('resume <id>'));
     assert.ok(withDraft.includes('log <id> <SR>'));
     assert.ok(withDraft.includes('delete <id>'));
+  });
+
+  it('parseDraftCommand matches valid draft commands and lets free text fall through', () => {
+    assert.deepEqual(parseDraftCommand('resume'), { type: 'resume' });
+    assert.deepEqual(parseDraftCommand('RESUME #3'), { type: 'resume', id: 3 });
+    assert.deepEqual(parseDraftCommand('delete 4'), { type: 'delete', id: 4 });
+    assert.deepEqual(parseDraftCommand('log #3 311-27497400'), {
+      type: 'log',
+      id: 3,
+      srInput: '311-27497400',
+    });
+    assert.equal(parseDraftCommand('log 3 311 27497400')?.type, 'usage');
+
+    // Free text and incomplete/non-ID phrases fall through to processMessage
+    assert.equal(parseDraftCommand('log'), null);
+    assert.equal(parseDraftCommand('log blocking sidewalk'), null);
+    assert.equal(parseDraftCommand('log 3 feet wide'), null);
+    assert.equal(parseDraftCommand('delete'), null);
+    assert.equal(parseDraftCommand('delete that'), null);
+    assert.equal(parseDraftCommand('resume later'), null);
+    assert.equal(parseDraftCommand('resume 0'), null);
   });
 
 });

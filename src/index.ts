@@ -2,7 +2,7 @@
 
 import { createInterface } from 'readline';
 import { Command } from 'commander';
-import { ConversationManager, parseComplaintId } from './conversation/manager.js';
+import { ConversationManager, parseDraftCommand } from './conversation/manager.js';
 import { getAllTemplates } from './complaints/templates/index.js';
 import { promptLabel } from './conversation/prompt-label.js';
 
@@ -130,13 +130,9 @@ async function main() {
         return;
       }
 
-      const parts = trimmed.split(/\s+/);
-      const verb = parts[0].toLowerCase();
-      const isDraftCmd =
-        ((verb === 'resume' || verb === 'delete') && parts.length <= 2) ||
-        (verb === 'log' && parts.length <= 3);
+      const draftCmd = parseDraftCommand(trimmed);
 
-      if (midComplaint && (cmd === 'track' || cmd === 'history' || isDraftCmd)) {
+      if (midComplaint && (cmd === 'track' || cmd === 'history' || draftCmd !== null)) {
         console.log(`\nFinish this complaint first, or type cancel. (${promptLabel(state).slice(0, -2)})`);
         prompt();
         return;
@@ -158,59 +154,22 @@ async function main() {
         return;
       }
 
-      if (isDraftCmd) {
-        if (verb === 'resume') {
-          if (parts.length === 1) {
-            try {
-              console.log('\n' + (await manager.resumeDraft()));
-            } catch (error) {
-              console.error('\n❌ Error:', error instanceof Error ? error.message : 'unknown');
-            }
-          } else {
-            const id = parseComplaintId(parts[1]);
-            if (id === null) {
-              console.log(`\nInvalid draft ID "${parts[1]}". Usage: resume [id]`);
-            } else {
-              try {
-                console.log('\n' + (await manager.resumeDraft(id)));
-              } catch (error) {
-                console.error('\n❌ Error:', error instanceof Error ? error.message : 'unknown');
-              }
-            }
+      if (draftCmd) {
+        if (draftCmd.type === 'usage') {
+          console.log('\n' + draftCmd.message);
+        } else if (draftCmd.type === 'resume') {
+          try {
+            console.log('\n' + (await manager.resumeDraft(draftCmd.id)));
+          } catch (error) {
+            console.error('\n❌ Error:', error instanceof Error ? error.message : 'unknown');
           }
-          prompt();
-          return;
+        } else if (draftCmd.type === 'log') {
+          console.log('\n' + manager.logDraftSubmission(draftCmd.id, draftCmd.srInput));
+        } else if (draftCmd.type === 'delete') {
+          console.log('\n' + manager.deleteDraft(draftCmd.id));
         }
-
-        if (verb === 'log') {
-          if (parts.length < 3) {
-            console.log('\nUsage: log <id> <sr> (e.g. "log 3 311-27497400")');
-          } else {
-            const id = parseComplaintId(parts[1]);
-            if (id === null) {
-              console.log(`\nInvalid draft ID "${parts[1]}". Usage: log <id> <sr>`);
-            } else {
-              console.log('\n' + manager.logDraftSubmission(id, parts[2]));
-            }
-          }
-          prompt();
-          return;
-        }
-
-        if (verb === 'delete') {
-          if (parts.length < 2) {
-            console.log('\nUsage: delete <id> (e.g. "delete 3")');
-          } else {
-            const id = parseComplaintId(parts[1]);
-            if (id === null) {
-              console.log(`\nInvalid draft ID "${parts[1]}". Usage: delete <id>`);
-            } else {
-              console.log('\n' + manager.deleteDraft(id));
-            }
-          }
-          prompt();
-          return;
-        }
+        prompt();
+        return;
       }
 
       try {
