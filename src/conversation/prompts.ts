@@ -39,7 +39,7 @@ IMPORTANT: Use the exact field names listed above (e.g., "address" not "location
 If the user is asking about complaint history or status, respond with:
 {
   "intent": "history",
-  "query": "<what they're asking about>"
+  "query": "<specific filter keyword like location, borough, complaint type, or SR number — or empty string \"\" for general history requests>"
 }
 
 If the user wants to cancel or abandon the current complaint:
