@@ -59,6 +59,8 @@ interface SocrataRow {
   longitude?: string;
 }
 
+export const NYC_TIME_ZONE = 'America/New_York';
+
 export interface FindCandidatesOptions {
   latitude?: number;
   longitude?: number;
@@ -72,6 +74,8 @@ export interface FindCandidatesOptions {
   lookbackHours?: number;
   /** Size of the created_date window, in days (default 3). */
   windowDays?: number;
+  /** IANA timezone for Socrata floating timestamps (default 'UTC'). */
+  timeZone?: string;
   limit?: number;
 }
 
@@ -108,8 +112,7 @@ function crossStreetWhere(cs: { street1: string; street2: string }): string | nu
   return `${clauseFor(t1)} and ${clauseFor(t2)}`;
 }
 
-const NYC_TIMESTAMP_FORMATTER = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/New_York',
+const TIMESTAMP_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = {
   year: 'numeric',
   month: '2-digit',
   day: '2-digit',
@@ -117,12 +120,24 @@ const NYC_TIMESTAMP_FORMATTER = new Intl.DateTimeFormat('en-US', {
   minute: '2-digit',
   second: '2-digit',
   hourCycle: 'h23',
+};
+
+const NYC_TIMESTAMP_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  ...TIMESTAMP_FORMAT_OPTIONS,
+  timeZone: NYC_TIME_ZONE,
 });
 
-/** Format a Date as a Socrata floating timestamp (YYYY-MM-DDTHH:MM:SS) in America/New_York. */
-export function toFloatingTimestamp(d: Date): string {
+/** Format a Date as a Socrata floating timestamp (YYYY-MM-DDTHH:MM:SS) in the given timezone. */
+export function toFloatingTimestamp(d: Date, timeZone: string = NYC_TIME_ZONE): string {
+  if (timeZone === 'UTC') {
+    return d.toISOString().replace(/\.\d{3}Z$/, '');
+  }
+  const formatter =
+    timeZone === NYC_TIME_ZONE
+      ? NYC_TIMESTAMP_FORMATTER
+      : new Intl.DateTimeFormat('en-US', { ...TIMESTAMP_FORMAT_OPTIONS, timeZone });
   const parts = Object.fromEntries(
-    NYC_TIMESTAMP_FORMATTER.formatToParts(d).map((p) => [p.type, p.value])
+    formatter.formatToParts(d).map((p) => [p.type, p.value])
   );
   return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`;
 }
@@ -214,12 +229,13 @@ async function fetchRows(params: Record<string, string>): Promise<SocrataRow[]> 
 export async function findCandidates(opts: FindCandidatesOptions): Promise<TrackedSR[]> {
   const windowDays = opts.windowDays ?? 3;
   const lookbackHours = opts.lookbackHours ?? 0;
+  const timeZone = opts.timeZone ?? 'UTC';
   const limit = opts.limit ?? 5;
   const start = new Date(opts.filedAfter.getTime() - lookbackHours * 60 * 60 * 1000);
   const end = new Date(opts.filedAfter.getTime() + windowDays * 24 * 60 * 60 * 1000);
 
   const whereParts = [
-    `created_date between '${toFloatingTimestamp(start)}' and '${toFloatingTimestamp(end)}'`,
+    `created_date between '${toFloatingTimestamp(start, timeZone)}' and '${toFloatingTimestamp(end, timeZone)}'`,
   ];
   if (opts.borough !== undefined) {
     const trimmed = opts.borough.trim();

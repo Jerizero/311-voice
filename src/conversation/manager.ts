@@ -14,7 +14,7 @@ import {
 } from './prompts.js';
 import { createComplaint, updateComplaint, listComplaints } from '../storage/complaints.js';
 import { prepareHandoff, openInBrowser, formatHandoff, extractLocationValue } from '../submission/assisted.js';
-import { findCandidates, getStatusByUniqueKey, type TrackedSR } from '../tracking/nyc-opendata.js';
+import { findCandidates, getStatusByUniqueKey, NYC_TIME_ZONE, type TrackedSR } from '../tracking/nyc-opendata.js';
 import { extractCrossStreets } from '../geo/nyc-geocoder.js';
 import type { ComplaintData } from '../complaints/types.js';
 import { logger } from '../utils/logger.js';
@@ -394,6 +394,7 @@ export class ConversationManager {
             filedAfter,
             lookbackHours: 24,
             windowDays: 3,
+            timeZone: NYC_TIME_ZONE,
             limit: 3,
           });
         } else {
@@ -408,6 +409,7 @@ export class ConversationManager {
               filedAfter,
               lookbackHours: 24,
               windowDays: 3,
+              timeZone: NYC_TIME_ZONE,
               limit: 5,
             });
           }

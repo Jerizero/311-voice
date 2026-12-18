@@ -67,15 +67,15 @@ describe('findCandidates', () => {
     assert.equal(calls.length, 3);
     assert.equal(
       calls[0].searchParams.get('$where'),
-      "created_date between '2026-03-01T07:00:00' and '2026-03-04T07:00:00' and borough='MANHATTAN'"
+      "created_date between '2026-03-01T12:00:00' and '2026-03-04T12:00:00' and borough='MANHATTAN'"
     );
     assert.equal(
       calls[1].searchParams.get('$where'),
-      "created_date between '2026-03-01T07:00:00' and '2026-03-04T07:00:00' and borough='STATEN ISLAND'"
+      "created_date between '2026-03-01T12:00:00' and '2026-03-04T12:00:00' and borough='STATEN ISLAND'"
     );
     assert.equal(
       calls[2].searchParams.get('$where'),
-      "created_date between '2026-03-01T07:00:00' and '2026-03-04T07:00:00' and borough='BRONX'"
+      "created_date between '2026-03-01T12:00:00' and '2026-03-04T12:00:00' and borough='BRONX'"
     );
   });
 
@@ -183,6 +183,7 @@ describe('findCandidates', () => {
       filedAfter: new Date('2026-07-15T15:00:00.000Z'), // 11:00 EDT
       lookbackHours: 24,
       windowDays: 3,
+      timeZone: 'America/New_York',
     });
     assert.equal(calls.length, 1);
     assert.equal(
