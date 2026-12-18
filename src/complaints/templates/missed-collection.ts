@@ -4,6 +4,7 @@ export const missedCollectionTemplate: ComplaintTemplate = {
   type: 'missed-collection',
   displayName: 'Missed Garbage/Recycling Collection',
   description: 'Report trash, recycling, or compost that was not collected',
+  locationField: 'address',
   requiredFields: [
     {
       name: 'address',

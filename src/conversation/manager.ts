@@ -390,7 +390,7 @@ export class ConversationManager {
           });
         } else {
           // No coordinates (typical for intersections): match on cross streets.
-          const loc = extractLocationValue(c.fields);
+          const loc = extractLocationValue(c.fields, template);
           const crossStreets = loc ? extractCrossStreets(loc) : null;
           if (crossStreets) {
             mode = 'cross';
