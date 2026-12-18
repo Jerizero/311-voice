@@ -28,6 +28,9 @@ export function isValidComplaintType(type: unknown): type is ComplaintType {
 }
 
 export function getTemplate(type: ComplaintType): ComplaintTemplate {
+  if (!isValidComplaintType(type)) {
+    throw new Error(`Unknown complaint type: ${String(type)}`);
+  }
   return templates[type];
 }
 
