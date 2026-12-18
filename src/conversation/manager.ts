@@ -173,17 +173,60 @@ export class ConversationManager {
   private async continueGathering(userMessage: string): Promise<string> {
     const template = getTemplate(this.state.currentComplaint!.type as ComplaintType);
 
-    const lower = userMessage.toLowerCase();
+    const lower = userMessage.toLowerCase().trim();
     if (lower === 'cancel' || lower === 'nevermind' || lower === 'never mind') {
       this.reset();
       return 'Okay, cancelled. What would you like to do?';
     }
 
+    const isEditTurn = this.hasAllRequiredFields();
+    if (isEditTurn && (lower === 'yes' || lower === 'submit' || lower === 'confirm')) {
+      return this.submitComplaint();
+    }
+
+    const templateFields = [...template.requiredFields, ...template.optionalFields];
+    const fieldByName = new Map(templateFields.map((f) => [f.name, f]));
+
     const extractPrompt = buildExtractionPrompt(template, userMessage, this.state.gatheredFields);
     const responseText = await this.generate(extractPrompt);
 
     const extracted = parseJsonResponse<Record<string, unknown>>(responseText);
-    Object.assign(this.state.gatheredFields, sanitizeExtractedFields(extracted));
+    let changed = false;
+    if (extracted && typeof extracted === 'object' && !Array.isArray(extracted)) {
+      for (const [key, value] of Object.entries(extracted)) {
+        const field = fieldByName.get(key);
+        if (!field) continue;
+        if (value === undefined) continue;
+        if (value === null) {
+          if (
+            !field.required &&
+            this.state.gatheredFields[key] !== undefined &&
+            this.state.gatheredFields[key] !== null
+          ) {
+            delete this.state.gatheredFields[key];
+            changed = true;
+          }
+          continue;
+        }
+        if (typeof value === 'boolean' && field.type !== 'boolean') continue;
+        if (!isValidFieldValue(value)) continue;
+
+        if (this.state.gatheredFields[key] !== value) {
+          this.state.gatheredFields[key] = value;
+          changed = true;
+        }
+      }
+    }
+
+    if (isEditTurn && !changed) {
+      const fieldLabels = templateFields.map((f) => f.label).join(', ');
+      const summary = buildConfirmationSummary(template, this.state.gatheredFields);
+      const noChangeMessage =
+        `No details were changed. You can update: ${fieldLabels}.\n${summary}`;
+      this.state.awaitingConfirmation = true;
+      this.state.messages.push({ role: 'assistant', content: noChangeMessage });
+      return noChangeMessage;
+    }
 
     if (this.hasAllRequiredFields()) {
       return this.showConfirmation();
