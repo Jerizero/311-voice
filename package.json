@@ -11,7 +11,8 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "pretest": "node -e \"try { new (require('better-sqlite3'))(':memory:') } catch (e) { console.error('better-sqlite3 cannot load on Node ' + process.version + '; run nvm use (see .nvmrc) or npm rebuild'); process.exit(1) }\"",
-    "test": "tsx --test tests/**/*.test.ts"
+    "test": "tsx --test tests/**/*.test.ts",
+    "audit": "npm audit --audit-level=high"
   },
   "keywords": [
     "nyc",
