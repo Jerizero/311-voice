@@ -61,17 +61,34 @@ export interface GeocoderResult {
   error?: string;
 }
 
+/** Location types that represent non-traditional addresses requiring manual map pinning. */
+export const NON_TRADITIONAL_LOCATION_TYPES: ReadonlySet<NYCLocation['locationType']> = new Set([
+  'intersection',
+  'bridge',
+  'park',
+  'landmark',
+]);
+
+const INTERSECTION_RE = /\band\b|\s&\s|\bat\b.*\bat\b|\bintersection\b|\bcorner of\b/i;
+const HOUSE_NUMBERED_STREET_RE = /^\s*\d+(?:-\d+)?\s+(?=.*[a-z])\S/i;
+const TRAILING_LOCALE_RE =
+  /,\s*(?:manhattan|brooklyn|queens|(?:the\s+)?bronx|staten island|new york city|new york|nyc|ny)\s*$/i;
+const LEADING_PREP_RE = /^(?:(?:at|in|on|near|by)\s+)?(?:the\s+)?/i;
+
 /**
- * Detects the type of location from natural language input
+ * Detects the type of location from natural language input.
+ * Priority: intersections first, then numbered street addresses (including Queens
+ * hyphenated numbers, multi-word names, directional prefixes, and place-word streets),
+ * then non-traditional places (bridges, parks, landmarks).
  */
 export function detectLocationType(input: string): NYCLocation['locationType'] {
-  const normalized = input.toLowerCase();
+  const normalized = input.trim();
 
+  if (INTERSECTION_RE.test(normalized)) return 'intersection';
+  if (HOUSE_NUMBERED_STREET_RE.test(normalized)) return 'street_address';
   if (/bridge/i.test(normalized)) return 'bridge';
   if (/park\b/i.test(normalized)) return 'park';
-  if (/\band\b|\bintersection\b|corner of/i.test(normalized)) return 'intersection';
   if (/plaza|square|circle|monument|statue|terminal|station/i.test(normalized)) return 'landmark';
-  if (/^\d+\s+\w+\s+(street|st|avenue|ave|road|rd|drive|dr|boulevard|blvd)/i.test(normalized)) return 'street_address';
 
   return 'unknown';
 }
@@ -566,21 +583,49 @@ const NYC_LANDMARKS: Record<string, { lat: number; lng: number; address: string;
 };
 
 /**
+ * Match a standalone known landmark, park, bridge, transit hub, or neighborhood.
+ * Uses whole-phrase matching after stripping optional leading prepositions/articles
+ * and trailing borough/city/state qualifiers so neighborhood qualifiers or substrings
+ * never hijack exact locations.
+ */
+function matchKnownLandmark(
+  input: string
+): [string, (typeof NYC_LANDMARKS)[string]] | null {
+  let candidate = input
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/[.\s]+$/, '')
+    .replace(LEADING_PREP_RE, '');
+
+  while (TRAILING_LOCALE_RE.test(candidate)) {
+    candidate = candidate.replace(TRAILING_LOCALE_RE, '').trim();
+  }
+
+  if (candidate && Object.prototype.hasOwnProperty.call(NYC_LANDMARKS, candidate)) {
+    return [candidate, NYC_LANDMARKS[candidate]];
+  }
+  return null;
+}
+
+/**
  * Attempts to geocode an NYC location from natural language input
  *
  * Strategy:
- * 1. Check known landmarks first (instant, no API call)
+ * 1. Check known landmarks first for non-street-address, non-intersection inputs (instant, no API call)
  * 2. Try NYC GeoSearch API (free, NYC-specific)
  * 3. Fall back to pattern matching for basic formatting
  */
 export async function geocodeNYCLocation(input: string): Promise<GeocoderResult> {
   const locationType = detectLocationType(input);
   const crossStreets = extractCrossStreets(input);
-  const normalized = input.toLowerCase();
 
-  // 1. Check known landmarks first (no API call needed)
-  for (const [landmark, data] of Object.entries(NYC_LANDMARKS)) {
-    if (normalized.includes(landmark)) {
+  // 1. Check known landmarks only when input is not a standard street address or intersection
+  if (locationType !== 'street_address' && locationType !== 'intersection') {
+    const matched = matchKnownLandmark(input);
+    if (matched) {
+      const [landmark, data] = matched;
+      const landmarkType = detectLocationType(landmark);
       console.log(`[Geocoder] Matched known landmark: ${landmark}`);
       return {
         success: true,
@@ -591,7 +636,7 @@ export async function geocodeNYCLocation(input: string): Promise<GeocoderResult>
           longitude: data.lng,
           borough: data.borough,
           isStandardAddress: false,
-          locationType: detectLocationType(landmark),
+          locationType: landmarkType === 'unknown' ? 'landmark' : landmarkType,
           confidence: 0.95,
           context: `Known landmark: ${landmark}`,
         },
