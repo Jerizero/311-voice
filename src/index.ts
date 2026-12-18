@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { createInterface } from 'readline';
+import { createInterface } from 'node:readline';
 import { Command } from 'commander';
 import { ConversationManager } from './conversation/manager.js';
 import { getAllTemplates } from './complaints/templates/index.js';

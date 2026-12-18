@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import type { ComplaintType } from '../complaints/types.js';
 import { getTemplate } from '../complaints/templates/index.js';
 import { geocodeNYCLocation } from '../geo/nyc-geocoder.js';
