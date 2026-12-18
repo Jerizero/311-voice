@@ -59,7 +59,8 @@ export function sanitizeExtractedFields(template: ComplaintTemplate, raw: unknow
 export function mergeValidatedFields(
   existing: Record<string, FieldValue>,
   template: ComplaintTemplate,
-  rawExtracted: unknown
+  rawExtracted: unknown,
+  allowClear = true
 ): Record<string, FieldValue> {
   const fieldMap = buildFieldMap(template);
   const next: Record<string, FieldValue> = {};
@@ -73,7 +74,7 @@ export function mergeValidatedFields(
       if (DANGEROUS_KEYS.has(key) || !fieldMap.has(key)) continue;
       const val = rawExtracted[key];
       if (val === null || (typeof val === 'string' && !val.trim())) {
-        delete next[key];
+        if (allowClear) delete next[key];
       } else {
         const sanitized = sanitizeFieldValue(fieldMap.get(key)!, val);
         if (sanitized !== undefined) next[key] = sanitized;

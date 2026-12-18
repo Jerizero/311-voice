@@ -12,6 +12,25 @@ import { fetchJson, isRecord } from '../utils/http.js';
 
 const DATASET_URL = 'https://data.cityofnewyork.us/resource/erm2-nwe9.json';
 
+const VALID_BOROUGHS = new Set([
+  'MANHATTAN',
+  'BROOKLYN',
+  'QUEENS',
+  'BRONX',
+  'STATEN ISLAND',
+]);
+
+const BOROUGH_ALIASES: Record<string, string> = {
+  'THE BRONX': 'BRONX',
+};
+
+const UNIQUE_KEY_RE = /^\d+$/;
+
+/** Escape a string literal for inclusion inside single-quoted SoQL strings. */
+export function escapeSoqlString(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
 export interface TrackedSR {
   uniqueKey: string;
   createdDate: string;
@@ -81,8 +100,9 @@ function crossStreetWhere(cs: { street1: string; street2: string }): string | nu
   const t2 = distinctiveStreetToken(cs.street2);
   if (!t1 || !t2) return null;
   const cols = ['intersection_street_1', 'intersection_street_2', 'cross_street_1', 'cross_street_2', 'street_name'];
-  // Tokens are alphanumeric only (stripped above), so they are safe to inline.
-  const clauseFor = (tok: string) => '(' + cols.map((c) => `upper(${c}) like '%${tok}%'`).join(' or ') + ')';
+  // Tokens are alphanumeric only (stripped above), and escaped as defense-in-depth.
+  const clauseFor = (tok: string) =>
+    '(' + cols.map((c) => `upper(${c}) like '%${escapeSoqlString(tok)}%'`).join(' or ') + ')';
   return `${clauseFor(t1)} and ${clauseFor(t2)}`;
 }
 
@@ -184,7 +204,17 @@ export async function findCandidates(opts: FindCandidatesOptions): Promise<Track
   const whereParts = [
     `created_date between '${toFloatingTimestamp(start)}' and '${toFloatingTimestamp(end)}'`,
   ];
-  if (opts.borough) whereParts.push(`borough='${opts.borough.toUpperCase()}'`);
+  if (opts.borough !== undefined) {
+    const trimmed = opts.borough.trim();
+    if (trimmed.length > 0) {
+      const normalized = trimmed.toUpperCase().replace(/\s+/g, ' ');
+      const canonical = BOROUGH_ALIASES[normalized] ?? normalized;
+      if (!VALID_BOROUGHS.has(canonical)) {
+        return [];
+      }
+      whereParts.push(`borough='${escapeSoqlString(canonical)}'`);
+    }
+  }
   if (opts.crossStreets) {
     const clause = crossStreetWhere(opts.crossStreets);
     if (clause) whereParts.push(clause);
@@ -217,9 +247,13 @@ export async function findCandidates(opts: FindCandidatesOptions): Promise<Track
 
 /** Refresh a specific service request by its dataset unique_key. */
 export async function getStatusByUniqueKey(uniqueKey: string): Promise<TrackedSR | null> {
+  const normalizedKey = uniqueKey.trim();
+  if (!UNIQUE_KEY_RE.test(normalizedKey)) {
+    return null;
+  }
   const rows = await fetchRows({
     $select: SELECT_FIELDS,
-    $where: `unique_key='${uniqueKey}'`,
+    $where: `unique_key='${escapeSoqlString(normalizedKey)}'`,
     $limit: '1',
   });
   return rows.length > 0 ? rowToTrackedSR(rows[0]) : null;

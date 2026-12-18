@@ -1,7 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { promptLabel } from '../../src/conversation/prompt-label.js';
-import type { ConversationState } from '../../src/complaints/types.js';
+import { isValidComplaintType } from '../../src/complaints/templates/index.js';
+import type { ComplaintType, ConversationState } from '../../src/complaints/types.js';
 
 const base: ConversationState = {
   currentComplaint: null,
@@ -31,9 +32,28 @@ describe('promptLabel', () => {
     assert.equal(promptLabel(state), 'SR number, or skip> ');
   });
 
-  it('falls back to a bare prompt for unknown or prototype complaint types', () => {
-    assert.equal(promptLabel({ ...base, currentComplaint: { type: 'constructor' as unknown as 'pothole' } }), '> ');
-    assert.equal(promptLabel({ ...base, currentComplaint: { type: 'unknown-type' as unknown as 'pothole' } }), '> ');
+  it('falls back to bare prompt for unrecognized or prototype complaint types', () => {
+    for (const invalidType of ['unknown-type', 'constructor', 'toString', '__proto__']) {
+      const state: ConversationState = {
+        ...base,
+        currentComplaint: { type: invalidType as ComplaintType },
+      };
+      assert.equal(promptLabel(state), '> ');
+    }
+  });
+});
+
+describe('isValidComplaintType', () => {
+  it('accepts registered complaint types and rejects unknown, prototype, and non-string values', () => {
+    assert.equal(isValidComplaintType('snow-ice'), true);
+    assert.equal(isValidComplaintType('pothole'), true);
+    assert.equal(isValidComplaintType('unknown-type'), false);
+    assert.equal(isValidComplaintType('constructor'), false);
+    assert.equal(isValidComplaintType('toString'), false);
+    assert.equal(isValidComplaintType('__proto__'), false);
+    assert.equal(isValidComplaintType(null), false);
+    assert.equal(isValidComplaintType(undefined), false);
+    assert.equal(isValidComplaintType(42), false);
   });
 });
 

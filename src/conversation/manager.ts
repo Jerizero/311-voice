@@ -44,6 +44,7 @@ export class ConversationManager {
   private generateFn: GenerateFn;
   private state: ConversationState;
   private useBrowser: boolean;
+  private allowFieldClear = false;
 
   constructor(apiKey?: string, useBrowser = true, generateFn?: GenerateFn) {
     if (generateFn) {
@@ -155,9 +156,11 @@ export class ConversationManager {
     const extractPrompt = buildExtractionPrompt(template, userMessage, this.state.gatheredFields);
     const responseText = await this.generate(extractPrompt);
 
+    const allowClear = this.allowFieldClear;
+    this.allowFieldClear = false;
     const extracted = parseJsonResponse<unknown>(responseText);
     if (extracted !== null) {
-      this.state.gatheredFields = mergeValidatedFields(this.state.gatheredFields, template, extracted);
+      this.state.gatheredFields = mergeValidatedFields(this.state.gatheredFields, template, extracted, allowClear);
     }
 
     if (this.hasAllRequiredFields()) {
@@ -201,6 +204,7 @@ export class ConversationManager {
 
     if (lower === 'edit' || lower === 'change') {
       this.state.awaitingConfirmation = false;
+      this.allowFieldClear = true;
       const editPrompt = 'What would you like to change?';
       this.state.messages.push({ role: 'assistant', content: editPrompt });
       return editPrompt;
@@ -212,6 +216,7 @@ export class ConversationManager {
     }
 
     this.state.awaitingConfirmation = false;
+    this.allowFieldClear = true;
     return this.continueGathering(userMessage);
   }
 
@@ -416,6 +421,7 @@ export class ConversationManager {
   }
 
   reset(): void {
+    this.allowFieldClear = false;
     this.state = {
       currentComplaint: null,
       gatheredFields: {},

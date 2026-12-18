@@ -23,8 +23,8 @@ export const templates: Record<ComplaintType, ComplaintTemplate> = {
   'graffiti': graffitiTemplate,
 };
 
-export function isValidComplaintType(value: unknown): value is ComplaintType {
-  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(templates, value);
+export function isValidComplaintType(type: unknown): type is ComplaintType {
+  return typeof type === 'string' && Object.hasOwn(templates, type);
 }
 
 export function getTemplate(type: ComplaintType): ComplaintTemplate {
