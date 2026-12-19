@@ -83,7 +83,11 @@ export function updateComplaint(
   }
   if (updates.confirmationNumber !== undefined) {
     sets.push('confirmation_number = ?');
-    values.push(sanitizeTerminalLine(updates.confirmationNumber));
+    values.push(
+      typeof updates.confirmationNumber === 'string'
+        ? sanitizeTerminalLine(updates.confirmationNumber)
+        : updates.confirmationNumber
+    );
   }
   if (updates.submittedAt !== undefined) {
     sets.push('submitted_at = ?');
@@ -99,15 +103,25 @@ export function updateComplaint(
   }
   if (updates.borough !== undefined) {
     sets.push('borough = ?');
-    values.push(sanitizeTerminalLine(updates.borough));
+    values.push(
+      typeof updates.borough === 'string' ? sanitizeTerminalLine(updates.borough) : updates.borough
+    );
   }
   if (updates.nycUniqueKey !== undefined) {
     sets.push('nyc_unique_key = ?');
-    values.push(sanitizeTerminalLine(updates.nycUniqueKey));
+    values.push(
+      typeof updates.nycUniqueKey === 'string'
+        ? sanitizeTerminalLine(updates.nycUniqueKey)
+        : updates.nycUniqueKey
+    );
   }
   if (updates.nycStatus !== undefined) {
     sets.push('nyc_status = ?');
-    values.push(sanitizeTerminalLine(updates.nycStatus));
+    values.push(
+      typeof updates.nycStatus === 'string'
+        ? sanitizeTerminalLine(updates.nycStatus)
+        : updates.nycStatus
+    );
   }
   if (updates.nycCheckedAt !== undefined) {
     sets.push('nyc_checked_at = ?');
