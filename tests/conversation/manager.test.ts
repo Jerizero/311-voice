@@ -300,8 +300,7 @@ describe('ConversationManager', () => {
       srInput: '311-27497400',
     });
     assert.equal(parseDraftCommand('log 3 311 27497400')?.type, 'usage');
-    assert.equal(parseDraftCommand('log 3 sr 27497400')?.type, 'usage');
-    assert.equal(parseDraftCommand('log 3 sr 311-27497400')?.type, 'usage');
+    assert.equal(parseDraftCommand('log 3 311- 27497400')?.type, 'usage');
 
     // Free text and incomplete/non-ID/non-SR phrases fall through to processMessage
     assert.equal(parseDraftCommand('log'), null);
@@ -310,6 +309,8 @@ describe('ConversationManager', () => {
     assert.equal(parseDraftCommand('log 3 10001'), null);
     assert.equal(parseDraftCommand('log 3 feet wide'), null);
     assert.equal(parseDraftCommand('log 3 blocks from 10001'), null);
+    assert.equal(parseDraftCommand('log 3 near 1234567'), null);
+    assert.equal(parseDraftCommand('log 3 feet from 27497400'), null);
     assert.equal(parseDraftCommand('delete'), null);
     assert.equal(parseDraftCommand('delete that'), null);
     assert.equal(parseDraftCommand('resume later'), null);

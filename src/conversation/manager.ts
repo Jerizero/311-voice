@@ -67,8 +67,7 @@ export function parseDraftCommand(input: string): DraftCommand | null {
       return { type: 'log', id, srInput: parts[2] };
     }
     const hasSplitSr =
-      (parts.length === 4 && /^311-?$/i.test(parts[2]) && /^\d{5,}$/.test(parts[3])) ||
-      (parts.length >= 4 && parts.slice(2).some((token) => /^(311-\d{5,}|\d{7,})$/i.test(token)));
+      parts.length === 4 && /^311-?$/i.test(parts[2]) && /^\d{5,}$/.test(parts[3]);
     if (hasSplitSr) {
       return { type: 'usage', id, message: 'Usage: log <id> <sr> (e.g. "log 3 311-27497400")' };
     }
