@@ -145,10 +145,22 @@ describe('ConversationManager', () => {
       assert.ok(out.includes('9001') && out.includes('9002'));
       assert.equal(promptLabel(mgr.getState()), 'pick 1-2, or skip> ');
 
-      // Invalid input reprompts without advancing
+      // getState() deep-clones pendingCandidateChoices and nested candidates
+      const snapshot = mgr.getState();
+      snapshot.pendingCandidateChoices![0].candidates.pop();
+      snapshot.pendingCandidateChoices![0].candidates[0].uniqueKey = 'mutated';
+      assert.equal(mgr.getState().pendingCandidateChoices![0].candidates.length, 2);
+      assert.equal(mgr.getState().pendingCandidateChoices![0].candidates[0].uniqueKey, '9001');
+
+      // Invalid input reprompts without advancing and records the assistant reprompt in messages
       const invalid = await mgr.processMessage('9');
       assert.ok(invalid.includes('1 to 2'));
       assert.equal(mgr.getState().pendingCandidateChoices?.length, 2);
+      assert.deepEqual(mgr.getState().messages.at(-1), { role: 'assistant', content: invalid });
+
+      const invalidText = await mgr.processMessage('not-a-number');
+      assert.ok(invalidText.includes('1 to 2'));
+      assert.deepEqual(mgr.getState().messages.at(-1), { role: 'assistant', content: invalidText });
 
       // Valid pick saves nycUniqueKey/nycStatus/nycCheckedAt and advances to next complaint
       const picked = await mgr.processMessage('2');

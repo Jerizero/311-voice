@@ -484,10 +484,12 @@ export class ConversationManager {
     if (lower === 'skip') {
       queue.shift();
       responseLine = `Skipped ${current.label}.`;
-    } else if (/^\d+$/.test(trimmed)) {
-      const choiceIndex = Number(trimmed);
-      if (choiceIndex < 1 || choiceIndex > current.candidates.length) {
-        return `Please pick a number from 1 to ${current.candidates.length}, or type "skip" (or "cancel").`;
+    } else {
+      const choiceIndex = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+      if (!Number.isInteger(choiceIndex) || choiceIndex < 1 || choiceIndex > current.candidates.length) {
+        const message = `Please pick a number from 1 to ${current.candidates.length}, or type "skip" (or "cancel").`;
+        this.state.messages.push({ role: 'assistant', content: message });
+        return message;
       }
       const chosen = current.candidates[choiceIndex - 1];
       updateComplaint(current.complaintId, {
@@ -497,8 +499,6 @@ export class ConversationManager {
       });
       queue.shift();
       responseLine = `Linked ${current.label}: ${chosen.status} - ${chosen.complaintType} (key ${chosen.uniqueKey}).`;
-    } else {
-      return `Please pick a number from 1 to ${current.candidates.length}, or type "skip" (or "cancel").`;
     }
 
     const message = queue.length > 0
@@ -524,7 +524,12 @@ export class ConversationManager {
     return {
       ...this.state,
       ...(this.state.pendingCandidateChoices
-        ? { pendingCandidateChoices: [...this.state.pendingCandidateChoices] }
+        ? {
+            pendingCandidateChoices: this.state.pendingCandidateChoices.map((choice) => ({
+              ...choice,
+              candidates: choice.candidates.map((cand) => ({ ...cand })),
+            })),
+          }
         : {}),
     };
   }
