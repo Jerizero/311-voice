@@ -319,9 +319,17 @@ describe('ConversationManager', () => {
 
   it('logDraftSubmission resets awaitingSubmissionNumber state when logging the pending resumed draft', async () => {
     const draft = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
+    const other = createComplaint('pothole', { address: '456 Broadway' });
     const mgr = new ConversationManager(undefined, false, mockGenerate([]));
 
     await mgr.resumeDraft(draft.id!);
+    assert.equal(mgr.getState().awaitingSubmissionNumber, true);
+    assert.equal(mgr.getState().pendingComplaintId, draft.id);
+
+    // Logging a different draft updates it without clearing the pending SR session
+    const otherOk = mgr.logDraftSubmission(other.id!, '311-27497401');
+    assert.ok(otherOk.includes('311-27497401'));
+    assert.equal(getComplaint(other.id!)?.status, 'submitted');
     assert.equal(mgr.getState().awaitingSubmissionNumber, true);
     assert.equal(mgr.getState().pendingComplaintId, draft.id);
 
@@ -337,6 +345,29 @@ describe('ConversationManager', () => {
     assert.equal(mgr.getState().awaitingSubmissionNumber, false);
     assert.equal(mgr.getState().pendingComplaintId, null);
     assert.equal(getComplaint(draft.id!)?.status, 'submitted');
+  });
+
+  it('logDraftSubmission and deleteDraft preserve an active gathering session for a new complaint', async () => {
+    const saved = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
+    const extra = createComplaint('pothole', { address: '456 Broadway' });
+    const gen = mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL, FOLLOW_UP_LOCATION]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    await mgr.processMessage('Snow at 456 Broadway');
+    assert.equal(mgr.getState().currentComplaint?.type, 'snow-ice');
+    assert.deepEqual(mgr.getState().gatheredFields, { address: '456 Broadway' });
+
+    const logged = mgr.logDraftSubmission(saved.id!, '311-27497400');
+    assert.ok(logged.includes('311-27497400'));
+    assert.equal(getComplaint(saved.id!)?.status, 'submitted');
+    assert.equal(mgr.getState().currentComplaint?.type, 'snow-ice');
+    assert.deepEqual(mgr.getState().gatheredFields, { address: '456 Broadway' });
+
+    const deleted = mgr.deleteDraft(extra.id!);
+    assert.ok(deleted.toLowerCase().includes('deleted draft'));
+    assert.equal(getComplaint(extra.id!), null);
+    assert.equal(mgr.getState().currentComplaint?.type, 'snow-ice');
+    assert.deepEqual(mgr.getState().gatheredFields, { address: '456 Broadway' });
   });
 
   it('deleteDraft resets awaitingSubmissionNumber state when deleting the pending resumed draft', async () => {
