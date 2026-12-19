@@ -138,6 +138,19 @@ describe('ConversationManager', () => {
     assert.ok(history.includes('NYC status: Closed') && !/[\x1b\r]/.test(history));
   });
 
+  it('ignores non-string truthy clarificationQuestion values and falls through without throwing', async () => {
+    for (const badQuestion of [true, 1, { text: 'Which corner?' }]) {
+      const gen = mockGenerate([
+        JSON.stringify({ needsClarification: true, clarificationQuestion: badQuestion }),
+      ]);
+      const mgr = new ConversationManager(undefined, false, gen);
+
+      const response = await mgr.processMessage('something vague');
+      assert.ok(response.includes('I can help you file these types of complaints:'), `got: ${response}`);
+      assert.equal(mgr.getState().currentComplaint, null);
+    }
+  });
+
   it('rejects unknown complaintType without mutating state or crashing promptLabel', async () => {
     const gen = mockGenerate([
       JSON.stringify({

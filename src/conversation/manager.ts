@@ -129,7 +129,7 @@ export class ConversationManager {
       confidence?: number;
       extractedFields?: unknown;
       needsClarification?: boolean;
-      clarificationQuestion?: string;
+      clarificationQuestion?: unknown;
       intent?: 'history' | 'cancel';
       query?: string;
     }>(responseText);
@@ -147,7 +147,7 @@ export class ConversationManager {
       return 'Okay, cancelled. What would you like to do?';
     }
 
-    if (parsed.needsClarification && parsed.clarificationQuestion) {
+    if (parsed.needsClarification && typeof parsed.clarificationQuestion === 'string') {
       const clarification = sanitizeTerminalText(parsed.clarificationQuestion).trim();
       if (clarification) {
         this.state.messages.push({ role: 'assistant', content: clarification });
