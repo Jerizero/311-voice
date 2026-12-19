@@ -17,7 +17,7 @@ import { findCandidates, getStatusByUniqueKey, type TrackedSR } from '../trackin
 import { extractCrossStreets } from '../geo/nyc-geocoder.js';
 import type { ComplaintData } from '../complaints/types.js';
 import { logger } from '../utils/logger.js';
-import { sanitizeTerminalLine, sanitizeTerminalText } from '../utils/terminal-sanitize.js';
+import { sanitizeInlineText, sanitizeTerminalLine, sanitizeTerminalText } from '../utils/terminal-sanitize.js';
 
 /** Parse an NYC 311 SR reference (311-XXXXXXXX) or a bare digit run. */
 function parseServiceRequestNumber(text: string): string | null {
@@ -45,8 +45,8 @@ function sanitizeExtractedFields(raw: unknown): Record<string, string | boolean>
   for (const [key, value] of Object.entries(raw)) {
     if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
     if (typeof value === 'string') {
-      const cleaned = sanitizeTerminalLine(value);
-      if (cleaned.trim().length > 0) {
+      const cleaned = sanitizeInlineText(value);
+      if (cleaned.length > 0) {
         sanitized[key] = cleaned;
       }
     } else if (typeof value === 'boolean') {
@@ -381,7 +381,7 @@ export class ConversationManager {
             const status = sanitizeTerminalLine(sr.status);
             updateComplaint(c.id!, { nycStatus: status, nycCheckedAt: new Date() });
             lines.push(`${label}: ${status}`);
-            if (sr.resolutionDescription) lines.push(`   ${sanitizeTerminalLine(sr.resolutionDescription)}`);
+            if (sr.resolutionDescription) lines.push(`   ${sanitizeInlineText(sr.resolutionDescription)}`);
             continue;
           }
         }
@@ -437,13 +437,13 @@ export class ConversationManager {
           });
           const how = best.distanceMeters !== undefined ? `${Math.round(best.distanceMeters)}m away` : 'cross-street match';
           lines.push(`${label}: ${status} - ${sanitizeTerminalLine(best.complaintType)} (${how})`);
-          if (best.resolutionDescription) lines.push(`   ${sanitizeTerminalLine(best.resolutionDescription)}`);
+          if (best.resolutionDescription) lines.push(`   ${sanitizeInlineText(best.resolutionDescription)}`);
         } else if (candidates.length > 0) {
           lines.push(`${label}: no confident match yet. Candidates:`);
           for (const cand of candidates) {
             const where = cand.distanceMeters !== undefined
               ? `${Math.round(cand.distanceMeters)}m`
-              : (cand.incidentAddress ? sanitizeTerminalLine(cand.incidentAddress) : 'nearby');
+              : (cand.incidentAddress ? sanitizeInlineText(cand.incidentAddress) : 'nearby');
             lines.push(`   - ${sanitizeTerminalLine(cand.complaintType)} (${sanitizeTerminalLine(cand.status)}, ${where})`);
           }
         } else {

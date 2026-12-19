@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   sanitizeTerminalLine,
+  sanitizeInlineText,
   sanitizeTerminalText,
   sanitizeFields,
 } from '../../src/utils/terminal-sanitize.js';
@@ -17,15 +18,21 @@ describe('terminal-sanitize', () => {
     assert.equal(sanitizeTerminalLine('Spoof\rReal\nLine\tTab\x7f\x00'), 'SpoofRealLineTab');
   });
 
+  it('turns CR/LF/TAB into spaces in inline text while stripping ANSI and control chars', () => {
+    assert.equal(sanitizeInlineText('Resolved.\nThank you.'), 'Resolved. Thank you.');
+    assert.equal(sanitizeInlineText('\x1b[31m123 Main St\x1b[0m\r\nBrooklyn,\tNY\x07'), '123 Main St Brooklyn, NY');
+  });
+
   it('preserves intentional newlines, tabs, Unicode, emoji, and box-drawing in multi-line text', () => {
     const input = '╔═╗\n📋 \x1b[31mJosé\x1b[0m\r\n\t❌ Café — 123 Main St.\x07';
     assert.equal(sanitizeTerminalText(input), '╔═╗\n📋 José\n\t❌ Café — 123 Main St.');
   });
 
-  it('sanitizes string values in fields while preserving booleans and nulls', () => {
+  it('sanitizes string values in fields, preserves booleans/nulls, and skips prototype-polluting keys', () => {
+    const parsed = JSON.parse('{"__proto__":"x","constructor":"y","prototype":"z","address":"\\u001b[31m123 Main St\\nBrooklyn, NY\\u001b[0m","empty":"\\u001b[31m\\u001b[0m","flag":true,"note":null}');
     assert.deepEqual(
-      sanitizeFields({ address: '\x1b[31m123 Main St\x1b[0m', empty: '\x1b[31m\x1b[0m', flag: true, note: null }, true),
-      { address: '123 Main St', flag: true, note: null }
+      sanitizeFields(parsed, true),
+      { address: '123 Main St Brooklyn, NY', flag: true, note: null }
     );
   });
 });

@@ -1,6 +1,6 @@
 import type { ComplaintType, ComplaintTemplate, ConversationMessage } from '../complaints/types.js';
 import { getAllTemplates, getTemplate } from '../complaints/templates/index.js';
-import { sanitizeTerminalLine } from '../utils/terminal-sanitize.js';
+import { sanitizeInlineText, sanitizeTerminalLine } from '../utils/terminal-sanitize.js';
 
 export function buildClassificationPrompt(userMessage: string, history: ConversationMessage[]): string {
   const templateInfo = getAllTemplates()
@@ -146,7 +146,7 @@ export function buildConfirmationSummary(
 
   for (const field of template.requiredFields) {
     const value = fields[field.name];
-    const display = value !== undefined && value !== null ? sanitizeTerminalLine(String(value)) : '(not provided)';
+    const display = value !== undefined && value !== null ? sanitizeInlineText(String(value)) : '(not provided)';
     lines.push(`${sanitizeTerminalLine(field.label)}: ${display}`);
   }
 
@@ -155,7 +155,7 @@ export function buildConfirmationSummary(
     lines.push('');
     lines.push('Additional info:');
     for (const field of optionalWithValues) {
-      lines.push(`  ${sanitizeTerminalLine(field.label)}: ${sanitizeTerminalLine(String(fields[field.name]))}`);
+      lines.push(`  ${sanitizeTerminalLine(field.label)}: ${sanitizeInlineText(String(fields[field.name]))}`);
     }
   }
 

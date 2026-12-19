@@ -9,7 +9,7 @@
  */
 
 import { fetchJson, isRecord } from '../utils/http.js';
-import { sanitizeTerminalLine } from '../utils/terminal-sanitize.js';
+import { sanitizeInlineText } from '../utils/terminal-sanitize.js';
 
 const DATASET_URL = 'https://data.cityofnewyork.us/resource/erm2-nwe9.json';
 
@@ -130,13 +130,13 @@ function haversineMeters(
 
 const cleanRequired = (v: unknown): string | null => {
   if (typeof v !== 'string') return null;
-  const cleaned = sanitizeTerminalLine(v);
-  return cleaned.trim().length > 0 ? cleaned : null;
+  const cleaned = sanitizeInlineText(v);
+  return cleaned.length > 0 ? cleaned : null;
 };
 const cleanOptional = (v: unknown): string | undefined => {
   if (typeof v !== 'string') return undefined;
-  const cleaned = sanitizeTerminalLine(v);
-  return cleaned.trim().length > 0 ? cleaned : undefined;
+  const cleaned = sanitizeInlineText(v);
+  return cleaned.length > 0 ? cleaned : undefined;
 };
 const optCoord = (v: unknown) =>
   typeof v === 'string' ? v : typeof v === 'number' ? String(v) : undefined;

@@ -39,4 +39,16 @@ describe('complaints storage', () => {
     assert.equal(fetched.fields.hasIssue, true);
     assert.equal(fetched.fields.notes, null);
   });
+
+  it('ignores prototype-polluting keys and normalizes newlines in stored fields', () => {
+    const parsed = JSON.parse('{"__proto__":"x","constructor":"y","prototype":"z","address":"1 Main St\\nBrooklyn, NY"}');
+    const c = createComplaint('snow-ice', parsed);
+    assert.deepEqual(c.fields, { address: '1 Main St Brooklyn, NY' });
+
+    const updated = updateComplaint(c.id!, {
+      fields: JSON.parse('{"__proto__":null,"address":"2 Main St\\tQueens, NY"}'),
+    });
+    assert.ok(updated);
+    assert.deepEqual(updated.fields, { address: '2 Main St Queens, NY' });
+  });
 });

@@ -15,7 +15,7 @@
  */
 
 import { fetchJson, isRecord } from '../utils/http.js';
-import { sanitizeTerminalLine } from '../utils/terminal-sanitize.js';
+import { sanitizeInlineText, sanitizeTerminalLine } from '../utils/terminal-sanitize.js';
 
 export interface NYCLocation {
   /** Original natural language input */
@@ -913,8 +913,8 @@ export function parseGeoSearchFeatures(data: unknown): GeoSearchFeature[] {
   const features: GeoSearchFeature[] = [];
   for (const entry of data.features) {
     if (!isGeoSearchFeature(entry)) continue;
-    const label = sanitizeTerminalLine(entry.properties.label);
-    if (label.trim().length === 0) continue;
+    const label = sanitizeInlineText(entry.properties.label);
+    if (label.length === 0) continue;
     features.push({
       ...entry,
       properties: {

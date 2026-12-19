@@ -260,7 +260,7 @@ describe('nyc-opendata', () => {
         unique_key: '302', complaint_type: '\x1b[31mNoise\x1b[0m',
         status: '\x1b]8;;https://evil.example\x07Closed\x1b]8;;\x07\r',
         descriptor: '\x9b1mLoud Music\x9b0m', agency: 'NYPD\x07',
-        resolution_description: '\x1b]52;c;YWJj\x07Resolved\nnow', incident_address: '123\r Main St\x1b[2J',
+        resolution_description: '\x1b]52;c;YWJj\x07Resolved.\nThank you.', incident_address: '123\r Main St\x1b[2J',
       }),
     ]);
     const results = await findCandidates({ filedAfter: new Date('2026-01-01T00:00:00Z') });
@@ -270,7 +270,7 @@ describe('nyc-opendata', () => {
     assert.equal(r.complaintType, 'Noise');
     assert.equal(r.descriptor, 'Loud Music');
     assert.equal(r.agency, 'NYPD');
-    assert.equal(r.resolutionDescription, 'Resolvednow');
+    assert.equal(r.resolutionDescription, 'Resolved. Thank you.');
     assert.equal(r.incidentAddress, '123 Main St');
   });
 });

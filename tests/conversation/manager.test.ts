@@ -113,7 +113,7 @@ describe('ConversationManager', () => {
       JSON.stringify({
         complaintType: 'snow-ice',
         confidence: 0.95,
-        extractedFields: { address: '\x1b]8;;https://evil.example\x07123 Main St\x1b]8;;\x07' },
+        extractedFields: { address: '\x1b]8;;https://evil.example\x07123 Main St\nBrooklyn, NY\x1b]8;;\x07' },
       }),
       '\x1b]52;c;YWJj\x07Sidewalk or street?\r',
       JSON.stringify({ locationType: 'Sidewalk\x9b2J' }),
@@ -124,11 +124,12 @@ describe('ConversationManager', () => {
     assert.equal(await mgr.processMessage('123 Main St'), 'Sidewalk or street?');
     const summary = await mgr.processMessage('sidewalk');
     assert.ok(summary.includes('📋 Snow or Ice on Sidewalk Complaint') && !/[\x1b\x9b\x07\r]/.test(summary));
+    assert.ok(summary.includes('123 Main St Brooklyn, NY'));
 
     const handoff = await mgr.processMessage('submit');
     assert.ok(!/[\x1b\x9b\x07\r]/.test(handoff));
     const saved = listComplaints()[0];
-    assert.equal(saved.fields.address, '123 Main St');
+    assert.equal(saved.fields.address, '123 Main St Brooklyn, NY');
     assert.equal(saved.fields.locationType, 'Sidewalk');
 
     // Simulate a pre-existing poisoned nyc_status row in SQLite and verify showHistory cleans it.
