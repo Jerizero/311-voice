@@ -131,13 +131,13 @@ async function main() {
       }
 
       const draftCmd = parseDraftCommand(trimmed);
-      const loggingPendingDraft =
+      const actingOnPendingDraft =
         state.awaitingSubmissionNumber &&
         draftCmd !== null &&
-        (draftCmd.type === 'log' || draftCmd.type === 'usage') &&
+        (draftCmd.type === 'log' || draftCmd.type === 'usage' || draftCmd.type === 'delete') &&
         draftCmd.id === state.pendingComplaintId;
 
-      if (midComplaint && (cmd === 'track' || cmd === 'history' || (draftCmd !== null && !loggingPendingDraft))) {
+      if (midComplaint && (cmd === 'track' || cmd === 'history' || (draftCmd !== null && !actingOnPendingDraft))) {
         console.log(`\nFinish this complaint first, or type cancel. (${promptLabel(state).slice(0, -2)})`);
         prompt();
         return;

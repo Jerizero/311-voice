@@ -294,6 +294,11 @@ describe('ConversationManager', () => {
       id: 3,
       srInput: '27497400',
     });
+    assert.deepEqual(parseDraftCommand('log 3 311-27497400 extra'), {
+      type: 'log',
+      id: 3,
+      srInput: '311-27497400',
+    });
     assert.equal(parseDraftCommand('log 3 311 27497400')?.type, 'usage');
     assert.equal(parseDraftCommand('log 3 sr 27497400')?.type, 'usage');
     assert.equal(parseDraftCommand('log 3 sr 311-27497400')?.type, 'usage');
@@ -331,6 +336,28 @@ describe('ConversationManager', () => {
     assert.equal(mgr.getState().awaitingSubmissionNumber, false);
     assert.equal(mgr.getState().pendingComplaintId, null);
     assert.equal(getComplaint(draft.id!)?.status, 'submitted');
+  });
+
+  it('deleteDraft resets awaitingSubmissionNumber state when deleting the pending resumed draft', async () => {
+    const draft = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
+    const other = createComplaint('pothole', { address: '456 Broadway' });
+    const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+
+    await mgr.resumeDraft(draft.id!);
+    assert.equal(mgr.getState().awaitingSubmissionNumber, true);
+    assert.equal(mgr.getState().pendingComplaintId, draft.id);
+
+    // Deleting a different draft keeps the pending session intact
+    assert.ok(mgr.deleteDraft(other.id!).toLowerCase().includes('deleted draft'));
+    assert.equal(mgr.getState().awaitingSubmissionNumber, true);
+    assert.equal(mgr.getState().pendingComplaintId, draft.id);
+
+    // Deleting the currently pending draft removes it and exits the SR prompt
+    const deleted = mgr.deleteDraft(draft.id!);
+    assert.ok(deleted.toLowerCase().includes('deleted draft'));
+    assert.equal(getComplaint(draft.id!), null);
+    assert.equal(mgr.getState().awaitingSubmissionNumber, false);
+    assert.equal(mgr.getState().pendingComplaintId, null);
   });
 
   it('rejects unknown complaintType without mutating state or crashing promptLabel', async () => {

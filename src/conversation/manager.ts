@@ -63,7 +63,7 @@ export function parseDraftCommand(input: string): DraftCommand | null {
     return parts.length === 2 && id !== null ? { type: 'delete', id } : null;
   }
   if (verb === 'log' && id !== null) {
-    if (parts.length === 3 && parseServiceRequestNumber(parts[2]) !== null) {
+    if (parts.length >= 3 && parseServiceRequestNumber(parts[2]) !== null) {
       return { type: 'log', id, srInput: parts[2] };
     }
     const hasSplitSr =
@@ -493,6 +493,9 @@ export class ConversationManager {
     }
 
     deleteComplaint(id);
+    if (this.state.awaitingSubmissionNumber && this.state.pendingComplaintId === id) {
+      this.reset();
+    }
     return `Deleted draft #${id}.`;
   }
 
