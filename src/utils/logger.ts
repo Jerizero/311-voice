@@ -1,3 +1,5 @@
+import { sanitizeTerminalLine, sanitizeTerminalText } from './terminal-sanitize.js';
+
 type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 const LEVELS: Record<LogLevel, number> = {
@@ -12,13 +14,22 @@ function getLevel(): number {
   return LEVELS[env] ?? LEVELS.info;
 }
 
+function sanitizeLogArg(arg: unknown): unknown {
+  if (typeof arg === 'string') return sanitizeTerminalText(arg);
+  if (arg instanceof Error) {
+    return `${sanitizeTerminalLine(arg.name)}: ${sanitizeTerminalText(arg.message)}`;
+  }
+  return arg;
+}
+
 function log(level: LogLevel, ...args: unknown[]): void {
   if (LEVELS[level] >= getLevel()) {
+    const safeArgs = args.map(sanitizeLogArg);
     const prefix = level === 'debug' ? '[DEBUG]' : level === 'warn' ? '[WARN]' : level === 'error' ? '[ERROR]' : '';
     if (prefix) {
-      console.log(prefix, ...args);
+      console.log(prefix, ...safeArgs);
     } else {
-      console.log(...args);
+      console.log(...safeArgs);
     }
   }
 }

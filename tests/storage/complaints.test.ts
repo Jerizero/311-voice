@@ -39,4 +39,43 @@ describe('complaints storage', () => {
     assert.equal(fetched.fields.hasIssue, true);
     assert.equal(fetched.fields.notes, null);
   });
+
+  it('ignores prototype-polluting keys and normalizes newlines in stored fields', () => {
+    const parsed = JSON.parse('{"__proto__":"x","constructor":"y","prototype":"z","address":"1 Main St\\nBrooklyn, NY"}');
+    const c = createComplaint('snow-ice', parsed);
+    assert.deepEqual(c.fields, { address: '1 Main St Brooklyn, NY' });
+
+    const updated = updateComplaint(c.id!, {
+      fields: JSON.parse('{"__proto__":null,"address":"2 Main St\\tQueens, NY"}'),
+    });
+    assert.ok(updated);
+    assert.deepEqual(updated.fields, { address: '2 Main St Queens, NY' });
+  });
+
+  it('allows null updates for nullable string columns without throwing', () => {
+    const c = createComplaint('snow-ice', { address: '1 Main St' });
+    const populated = updateComplaint(c.id!, {
+      confirmationNumber: '\x1b[31mC1-1-123\x1b[0m',
+      borough: '\x1b[32mBROOKLYN\x1b[0m',
+      nycUniqueKey: '\x1b[33m99999\x1b[0m',
+      nycStatus: '\x1b[34mOpen\x1b[0m',
+    });
+    assert.ok(populated);
+    assert.equal(populated.confirmationNumber, 'C1-1-123');
+    assert.equal(populated.borough, 'BROOKLYN');
+    assert.equal(populated.nycUniqueKey, '99999');
+    assert.equal(populated.nycStatus, 'Open');
+
+    const cleared = updateComplaint(c.id!, {
+      confirmationNumber: null,
+      borough: null,
+      nycUniqueKey: null,
+      nycStatus: null,
+    } as unknown as Parameters<typeof updateComplaint>[1]);
+    assert.ok(cleared);
+    assert.equal(cleared.confirmationNumber, null);
+    assert.equal(cleared.borough, null);
+    assert.equal(cleared.nycUniqueKey, null);
+    assert.equal(cleared.nycStatus, null);
+  });
 });

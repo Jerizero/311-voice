@@ -9,6 +9,7 @@
  */
 
 import { fetchJson, isRecord } from '../utils/http.js';
+import { sanitizeInlineText } from '../utils/terminal-sanitize.js';
 
 const DATASET_URL = 'https://data.cityofnewyork.us/resource/erm2-nwe9.json';
 
@@ -127,8 +128,16 @@ function haversineMeters(
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
-const isNonEmpty = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
-const optStr = (v: unknown) => (typeof v === 'string' ? v : undefined);
+const cleanRequired = (v: unknown): string | null => {
+  if (typeof v !== 'string') return null;
+  const cleaned = sanitizeInlineText(v);
+  return cleaned.length > 0 ? cleaned : null;
+};
+const cleanOptional = (v: unknown): string | undefined => {
+  if (typeof v !== 'string') return undefined;
+  const cleaned = sanitizeInlineText(v);
+  return cleaned.length > 0 ? cleaned : undefined;
+};
 const optCoord = (v: unknown) =>
   typeof v === 'string' ? v : typeof v === 'number' ? String(v) : undefined;
 
@@ -144,17 +153,21 @@ export function parseSocrataRows(data: unknown): SocrataRow[] {
   }
   const rows: SocrataRow[] = [];
   for (const r of data) {
-    if (!isRecord(r) || !isNonEmpty(r.unique_key) || !isNonEmpty(r.created_date) ||
-        !isNonEmpty(r.complaint_type) || !isNonEmpty(r.status)) continue;
+    if (!isRecord(r)) continue;
+    const unique_key = cleanRequired(r.unique_key);
+    const created_date = cleanRequired(r.created_date);
+    const complaint_type = cleanRequired(r.complaint_type);
+    const status = cleanRequired(r.status);
+    if (!unique_key || !created_date || !complaint_type || !status) continue;
     rows.push({
-      unique_key: r.unique_key,
-      created_date: r.created_date,
-      complaint_type: r.complaint_type,
-      status: r.status,
-      descriptor: optStr(r.descriptor),
-      agency: optStr(r.agency),
-      resolution_description: optStr(r.resolution_description),
-      incident_address: optStr(r.incident_address),
+      unique_key,
+      created_date,
+      complaint_type,
+      status,
+      descriptor: cleanOptional(r.descriptor),
+      agency: cleanOptional(r.agency),
+      resolution_description: cleanOptional(r.resolution_description),
+      incident_address: cleanOptional(r.incident_address),
       latitude: optCoord(r.latitude),
       longitude: optCoord(r.longitude),
     });

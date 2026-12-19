@@ -5,6 +5,7 @@ import { Command } from 'commander';
 import { ConversationManager } from './conversation/manager.js';
 import { getAllTemplates } from './complaints/templates/index.js';
 import { promptLabel } from './conversation/prompt-label.js';
+import { sanitizeTerminalLine, sanitizeTerminalText } from './utils/terminal-sanitize.js';
 
 const program = new Command();
 
@@ -135,26 +136,26 @@ async function main() {
 
       if (cmd === 'track') {
         try {
-          console.log('\n' + (await manager.trackComplaints()));
+          console.log('\n' + sanitizeTerminalText(await manager.trackComplaints()));
         } catch (error) {
-          console.error('\n❌ Error:', error instanceof Error ? error.message : 'unknown');
+          console.error('\n❌ Error:', sanitizeTerminalLine(error instanceof Error ? error.message : 'unknown'));
         }
         prompt();
         return;
       }
 
       if (cmd === 'history') {
-        console.log('\n' + manager.showHistory());
+        console.log('\n' + sanitizeTerminalText(manager.showHistory()));
         prompt();
         return;
       }
 
       try {
         const response = await manager.processMessage(trimmed);
-        console.log('\n' + response);
+        console.log('\n' + sanitizeTerminalText(response));
       } catch (error) {
         if (error instanceof Error) {
-          console.error('\n❌ Error:', error.message);
+          console.error('\n❌ Error:', sanitizeTerminalLine(error.message));
         } else {
           console.error('\n❌ An unexpected error occurred');
         }
@@ -168,6 +169,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error('\n❌', error instanceof Error ? error.message : 'unexpected error');
+  console.error('\n❌', sanitizeTerminalLine(error instanceof Error ? error.message : 'unexpected error'));
   process.exit(1);
 });

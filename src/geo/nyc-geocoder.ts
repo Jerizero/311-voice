@@ -15,6 +15,7 @@
  */
 
 import { fetchJson, isRecord } from '../utils/http.js';
+import { sanitizeInlineText, sanitizeTerminalLine } from '../utils/terminal-sanitize.js';
 
 export interface NYCLocation {
   /** Original natural language input */
@@ -909,7 +910,20 @@ export function parseGeoSearchFeatures(data: unknown): GeoSearchFeature[] {
   if (!isRecord(data) || !Array.isArray(data.features)) {
     throw new Error('NYC GeoSearch returned an invalid response: features must be an array');
   }
-  return data.features.filter(isGeoSearchFeature);
+  const features: GeoSearchFeature[] = [];
+  for (const entry of data.features) {
+    if (!isGeoSearchFeature(entry)) continue;
+    const label = sanitizeInlineText(entry.properties.label);
+    if (label.length === 0) continue;
+    features.push({
+      ...entry,
+      properties: {
+        ...entry.properties,
+        label,
+      },
+    });
+  }
+  return features;
 }
 
 /**
@@ -921,7 +935,7 @@ export function parseGeoSearchFeatures(data: unknown): GeoSearchFeature[] {
  * No API key required!
  */
 export async function queryNYCGeoSearch(query: string): Promise<GeocoderResult> {
-  console.log(`[NYC GeoSearch] Querying: "${query}"`);
+  console.log(`[NYC GeoSearch] Querying: "${sanitizeTerminalLine(query)}"`);
 
   try {
     const url = `https://geosearch.planninglabs.nyc/v2/search?text=${encodeURIComponent(query)}`;
@@ -980,19 +994,29 @@ export async function queryNYCGeoSearch(query: string): Promise<GeocoderResult> 
       };
     });
 
+    const topResult = results[0];
+    if (!topResult) {
+      console.log('[NYC GeoSearch] No results found');
+      return {
+        success: false,
+        error: 'No results found for this location',
+      };
+    }
+
     console.log(`[NYC GeoSearch] Found ${results.length} result(s)`);
-    console.log(`[NYC GeoSearch] Top result: "${results[0].formattedAddress}" (${results[0].latitude}, ${results[0].longitude})`);
+    console.log(`[NYC GeoSearch] Top result: "${sanitizeTerminalLine(topResult.formattedAddress ?? '')}" (${topResult.latitude}, ${topResult.longitude})`);
 
     return {
       success: true,
-      location: results[0],
+      location: topResult,
       alternatives: results.slice(1),
     };
   } catch (error) {
-    console.error('[NYC GeoSearch] Error:', error);
+    const safeError = sanitizeTerminalLine(error instanceof Error ? error.message : String(error));
+    console.error('[NYC GeoSearch] Error:', safeError);
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'NYC GeoSearch API error: Unknown error',
+      error: error instanceof Error ? safeError : 'NYC GeoSearch API error: Unknown error',
     };
   }
 }
@@ -1015,7 +1039,7 @@ export async function queryNYCIntersection(street1: string, street2: string, bor
  * Autocomplete search for partial addresses
  */
 export async function queryNYCAutocomplete(partialQuery: string): Promise<GeocoderResult> {
-  console.log(`[NYC GeoSearch] Autocomplete: "${partialQuery}"`);
+  console.log(`[NYC GeoSearch] Autocomplete: "${sanitizeTerminalLine(partialQuery)}"`);
 
   try {
     const url = `https://geosearch.planninglabs.nyc/v2/autocomplete?text=${encodeURIComponent(partialQuery)}`;
@@ -1044,9 +1068,17 @@ export async function queryNYCAutocomplete(partialQuery: string): Promise<Geocod
       };
     });
 
+    const topResult = results[0];
+    if (!topResult) {
+      return {
+        success: false,
+        error: 'No autocomplete results',
+      };
+    }
+
     return {
       success: true,
-      location: results[0],
+      location: topResult,
       alternatives: results.slice(1),
     };
   } catch (error) {

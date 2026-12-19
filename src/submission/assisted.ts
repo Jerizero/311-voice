@@ -5,6 +5,7 @@ import { geocodeNYCLocation } from '../geo/nyc-geocoder.js';
 import { isNonTraditionalAddress } from './portal-helpers.js';
 import { PORTAL_URLS } from './selectors.js';
 import { logger } from '../utils/logger.js';
+import { sanitizeInlineText, sanitizeTerminalLine } from '../utils/terminal-sanitize.js';
 
 const DEFAULT_PORTAL = 'https://portal.311.nyc.gov';
 const ALLOWED_PORTAL_HOST = 'portal.311.nyc.gov';
@@ -59,16 +60,21 @@ function buildDescription(
   fields: Record<string, string | boolean | null>,
   ctx: { locationInput: string | null; formattedAddress?: string }
 ): string {
-  const loc = ctx.formattedAddress || ctx.locationInput;
-  let desc = loc ? `${displayName} at ${loc}.` : `${displayName}.`;
+  const rawLoc = ctx.formattedAddress || ctx.locationInput;
+  const loc = rawLoc ? sanitizeInlineText(rawLoc) : null;
+  const safeName = sanitizeTerminalLine(displayName);
+  let desc = loc ? `${safeName} at ${loc}.` : `${safeName}.`;
 
   // Append any detail fields that aren't the location itself.
   const detailParts: string[] = [];
   for (const f of [...template.requiredFields, ...template.optionalFields]) {
     if (LOCATION_FIELD_KEYS.includes(f.name)) continue;
     const v = fields[f.name];
-    if (v !== undefined && v !== null && String(v).trim() !== '') {
-      detailParts.push(`${f.label}: ${v}`);
+    if (v !== undefined && v !== null) {
+      const cleaned = sanitizeInlineText(String(v));
+      if (cleaned !== '') {
+        detailParts.push(`${sanitizeTerminalLine(f.label)}: ${cleaned}`);
+      }
     }
   }
   if (detailParts.length > 0) desc += ' ' + detailParts.join('. ') + '.';
@@ -95,7 +101,8 @@ export async function prepareHandoff(
 ): Promise<HandoffPacket> {
   const template = getTemplate(type);
   const portalUrl = PORTAL_URLS[type] || DEFAULT_PORTAL;
-  const locationInput = extractLocationValue(fields);
+  const rawLocationInput = extractLocationValue(fields);
+  const locationInput = rawLocationInput ? sanitizeInlineText(rawLocationInput) || null : null;
 
   let latitude: number | undefined;
   let longitude: number | undefined;
@@ -111,8 +118,8 @@ export async function prepareHandoff(
       if (geo.success && geo.location) {
         latitude = geo.location.latitude;
         longitude = geo.location.longitude;
-        borough = geo.location.borough;
-        formattedAddress = geo.location.formattedAddress;
+        borough = geo.location.borough ? sanitizeTerminalLine(geo.location.borough) : undefined;
+        formattedAddress = geo.location.formattedAddress ? sanitizeInlineText(geo.location.formattedAddress) : undefined;
         geocodeConfidence = geo.location.confidence;
         if (MANUAL_PIN_TYPES.includes(geo.location.locationType)) needsManualPin = true;
       }
@@ -124,8 +131,11 @@ export async function prepareHandoff(
   const fieldSummary: HandoffField[] = [];
   for (const f of [...template.requiredFields, ...template.optionalFields]) {
     const v = fields[f.name];
-    if (v !== undefined && v !== null && String(v).trim() !== '') {
-      fieldSummary.push({ label: f.label, value: String(v) });
+    if (v !== undefined && v !== null) {
+      const cleaned = sanitizeInlineText(String(v));
+      if (cleaned !== '') {
+        fieldSummary.push({ label: f.label, value: cleaned });
+      }
     }
   }
 
@@ -243,17 +253,17 @@ export async function openInBrowser(
 export function formatHandoff(packet: HandoffPacket, browserOpened: boolean): string {
   const lines: string[] = [];
   lines.push('');
-  lines.push(`Everything's ready to file your ${packet.displayName} complaint.`);
+  lines.push(`Everything's ready to file your ${sanitizeTerminalLine(packet.displayName)} complaint.`);
   lines.push('');
   lines.push(
     browserOpened
       ? '1. I opened the NYC 311 form in your browser.'
-      : `1. Open the NYC 311 form: ${packet.portalUrl}`
+      : `1. Open the NYC 311 form: ${sanitizeTerminalLine(packet.portalUrl)}`
   );
 
   // Location step
   if (packet.locationInput) {
-    const where = packet.formattedAddress || packet.locationInput;
+    const where = sanitizeInlineText(packet.formattedAddress || packet.locationInput);
     if (packet.needsManualPin) {
       lines.push(
         `2. In the address box, search "${where}", then drop/confirm the map pin ` +
@@ -270,7 +280,7 @@ export function formatHandoff(packet: HandoffPacket, browserOpened: boolean): st
   }
 
   lines.push('3. Paste this into the description box:');
-  lines.push(`   "${packet.description}"`);
+  lines.push(`   "${sanitizeInlineText(packet.description)}"`);
   lines.push('4. Review and Submit.');
   lines.push('');
   lines.push('When you get the SR number (looks like 311-XXXXXXXX), paste it here so I can');
