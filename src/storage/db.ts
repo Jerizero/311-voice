@@ -119,6 +119,12 @@ export function closeDb(): void {
 /** Reset database state (for test isolation) */
 export function resetDb(): void {
   if (db) {
+    const hasConversations = db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversations'")
+      .get();
+    if (hasConversations) {
+      db.prepare('DELETE FROM conversations').run();
+    }
     db.prepare('DELETE FROM complaints').run();
   }
 }

@@ -218,4 +218,47 @@ describe('database schema and reset', () => {
     };
     assert.equal(afterReset.count, 0);
   });
+
+  it('resetDb clears populated legacy conversations rows when foreign keys are enabled', () => {
+    const dir = makeTempDir();
+    const legacyDbPath = join(dir, 'legacy-populated.db');
+
+    const legacyDb = new Database(legacyDbPath);
+    legacyDb.exec(`
+      CREATE TABLE complaints (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type TEXT NOT NULL,
+        status TEXT DEFAULT 'draft',
+        fields TEXT NOT NULL,
+        confirmation_number TEXT,
+        created_at TEXT DEFAULT (datetime('now')),
+        submitted_at TEXT
+      );
+      CREATE TABLE conversations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        complaint_id INTEGER REFERENCES complaints(id),
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+      INSERT INTO complaints (id, type, fields) VALUES (1, 'noise', '{"location":"Broadway"}');
+      INSERT INTO conversations (complaint_id, role, content) VALUES (1, 'user', 'Loud music');
+    `);
+    legacyDb.close();
+
+    const reopened = initDb(legacyDbPath);
+    reopened.pragma('foreign_keys = ON');
+    assert.equal(reopened.pragma('foreign_keys', { simple: true }), 1);
+
+    resetDb();
+
+    const complaintsAfter = reopened.prepare('SELECT COUNT(*) AS count FROM complaints').get() as {
+      count: number;
+    };
+    const conversationsAfter = reopened
+      .prepare('SELECT COUNT(*) AS count FROM conversations')
+      .get() as { count: number };
+    assert.equal(complaintsAfter.count, 0);
+    assert.equal(conversationsAfter.count, 0);
+  });
 });
