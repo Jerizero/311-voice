@@ -108,9 +108,14 @@ async function main() {
       // Direct commands bypass the LLM for speed and reliability. Only exact one-word
       // inputs count, so a description that mentions "help" still reaches the LLM.
       const state = manager.getState();
+      const selectingCandidate = (state.pendingCandidateChoices?.length ?? 0) > 0;
       const gathering =
-        state.currentComplaint !== null && !state.awaitingConfirmation && !state.awaitingSubmissionNumber;
-      const midComplaint = gathering || state.awaitingConfirmation || state.awaitingSubmissionNumber;
+        state.currentComplaint !== null &&
+        !state.awaitingConfirmation &&
+        !state.awaitingSubmissionNumber &&
+        !selectingCandidate;
+      const midComplaint =
+        gathering || state.awaitingConfirmation || state.awaitingSubmissionNumber || selectingCandidate;
 
       if (cmd === 'help' || cmd === '?') {
         console.log(HELP);
@@ -118,8 +123,8 @@ async function main() {
         return;
       }
 
-      // Confirmation and SR-number steps already handle "cancel" (the SR step keeps
-      // the draft), so only the gathering step needs it here.
+      // Confirmation, SR-number, and candidate-selection steps handle "cancel" themselves,
+      // so only the gathering step needs it here.
       if (gathering && cmd === 'cancel') {
         manager.reset();
         console.log('\nDropped. What would you like to report?');
@@ -128,7 +133,8 @@ async function main() {
       }
 
       if (midComplaint && (cmd === 'track' || cmd === 'history')) {
-        console.log(`\nFinish this complaint first, or type cancel. (${promptLabel(state).slice(0, -2)})`);
+        const what = selectingCandidate ? 'selection' : 'complaint';
+        console.log(`\nFinish this ${what} first, or type cancel. (${promptLabel(state).slice(0, -2)})`);
         prompt();
         return;
       }

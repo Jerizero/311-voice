@@ -32,6 +32,22 @@ describe('promptLabel', () => {
     assert.equal(promptLabel(state), 'SR number, or skip> ');
   });
 
+  it('shows candidate picker prompt when pendingCandidateChoices is non-empty', () => {
+    const state: ConversationState = {
+      ...base,
+      pendingCandidateChoices: [{
+        complaintId: 1,
+        label: '#1 Pothole',
+        candidates: [
+          { uniqueKey: '101', createdDate: '2026-03-01T10:00:00', complaintType: 'Pothole', status: 'Open' },
+          { uniqueKey: '102', createdDate: '2026-03-01T11:00:00', complaintType: 'Pothole', status: 'Closed' },
+        ],
+      }],
+    };
+    assert.equal(promptLabel(state), 'pick 1-2, or skip> ');
+    assert.equal(promptLabel({ ...base, pendingCandidateChoices: [] }), '> ');
+  });
+
   it('falls back to bare prompt for unrecognized or prototype complaint types', () => {
     for (const invalidType of ['unknown-type', 'constructor', 'toString', '__proto__']) {
       const state: ConversationState = {

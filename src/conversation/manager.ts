@@ -3,6 +3,7 @@ import type {
   ComplaintType,
   ConversationState,
   ConversationMessage,
+  PendingCandidateChoice,
 } from '../complaints/types.js';
 import { getTemplate, getAllTemplates, isValidComplaintType } from '../complaints/templates/index.js';
 import {
@@ -13,7 +14,7 @@ import {
 } from './prompts.js';
 import { createComplaint, updateComplaint, listComplaints } from '../storage/complaints.js';
 import { prepareHandoff, openInBrowser, formatHandoff, extractLocationValue } from '../submission/assisted.js';
-import { findCandidates, getStatusByUniqueKey, type TrackedSR } from '../tracking/nyc-opendata.js';
+import { findCandidates, getStatusByUniqueKey, NYC_TIME_ZONE, type TrackedSR } from '../tracking/nyc-opendata.js';
 import { extractCrossStreets } from '../geo/nyc-geocoder.js';
 import type { ComplaintData } from '../complaints/types.js';
 import { logger } from '../utils/logger.js';
@@ -98,6 +99,10 @@ export class ConversationManager {
 
   async processMessage(userMessage: string): Promise<string> {
     this.state.messages.push({ role: 'user', content: userMessage });
+
+    if (this.state.pendingCandidateChoices && this.state.pendingCandidateChoices.length > 0) {
+      return this.handleCandidateSelectionResponse(userMessage);
+    }
 
     if (this.state.awaitingSubmissionNumber) {
       return this.handleSubmissionNumberResponse(userMessage);
@@ -352,12 +357,14 @@ export class ConversationManager {
    * candidate. The dataset lags roughly a day, so recent filings may not appear.
    */
   async trackComplaints(): Promise<string> {
-    const filed = listComplaints({ status: 'submitted' });
+    this.state.pendingCandidateChoices = [];
+    const filed = listComplaints({ status: ['submitted', 'confirmed'] });
     if (filed.length === 0) {
       return 'No filed complaints to track yet. File one and paste its SR number, then check back.';
     }
 
     const lines: string[] = ['Checking NYC Open Data...\n'];
+    const pendingChoices: PendingCandidateChoice[] = [];
     for (const c of filed) {
       const template = getTemplate(c.type);
       const label = `#${c.id} ${template.displayName}${c.confirmationNumber ? ` (SR ${c.confirmationNumber})` : ''}`;
@@ -385,7 +392,9 @@ export class ConversationManager {
             longitude: c.longitude,
             borough: c.borough ?? undefined,
             filedAfter,
+            lookbackHours: 24,
             windowDays: 3,
+            timeZone: NYC_TIME_ZONE,
             limit: 3,
           });
         } else {
@@ -398,7 +407,9 @@ export class ConversationManager {
               crossStreets,
               borough: c.borough ?? undefined,
               filedAfter,
+              lookbackHours: 24,
               windowDays: 3,
+              timeZone: NYC_TIME_ZONE,
               limit: 5,
             });
           }
@@ -426,11 +437,8 @@ export class ConversationManager {
           lines.push(`${label}: ${best.status} - ${best.complaintType} (${how})`);
           if (best.resolutionDescription) lines.push(`   ${best.resolutionDescription}`);
         } else if (candidates.length > 0) {
-          lines.push(`${label}: no confident match yet. Candidates:`);
-          for (const cand of candidates) {
-            const where = cand.distanceMeters !== undefined ? `${Math.round(cand.distanceMeters)}m` : (cand.incidentAddress ?? 'nearby');
-            lines.push(`   - ${cand.complaintType} (${cand.status}, ${where})`);
-          }
+          pendingChoices.push({ complaintId: c.id!, label, candidates });
+          lines.push(`${label}: no confident match yet (${candidates.length} candidate${candidates.length === 1 ? '' : 's'}).`);
         } else {
           lines.push(`${label}: not in NYC Open Data yet (it updates ~daily). Try again tomorrow.`);
         }
@@ -439,7 +447,65 @@ export class ConversationManager {
         lines.push(`${label}: couldn't reach NYC Open Data (${msg}).`);
       }
     }
+    if (pendingChoices.length > 0) {
+      this.state.pendingCandidateChoices = pendingChoices;
+      lines.push('', ...this.formatCandidatePrompt(pendingChoices[0]));
+    }
     return lines.join('\n');
+  }
+
+  private formatCandidatePrompt(choice: PendingCandidateChoice): string[] {
+    const lines = [`Select a match for ${choice.label} (pick 1-${choice.candidates.length}, or skip):`];
+    choice.candidates.forEach((cand, idx) => {
+      const where = cand.distanceMeters !== undefined
+        ? `${Math.round(cand.distanceMeters)}m`
+        : (cand.incidentAddress ?? 'nearby');
+      lines.push(
+        `   ${idx + 1}. ${cand.complaintType} (${cand.status}, ${cand.createdDate}, ${where}, key ${cand.uniqueKey})`
+      );
+    });
+    return lines;
+  }
+
+  private handleCandidateSelectionResponse(userMessage: string): string {
+    const queue = this.state.pendingCandidateChoices!;
+    const current = queue[0];
+    const trimmed = userMessage.trim();
+    const lower = trimmed.toLowerCase();
+
+    if (lower === 'cancel') {
+      this.state.pendingCandidateChoices = [];
+      const message = 'Cancelled candidate selection. Remaining complaints were left unlinked.';
+      this.state.messages.push({ role: 'assistant', content: message });
+      return message;
+    }
+
+    let responseLine: string;
+    if (lower === 'skip') {
+      queue.shift();
+      responseLine = `Skipped ${current.label}.`;
+    } else {
+      const choiceIndex = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+      if (!Number.isInteger(choiceIndex) || choiceIndex < 1 || choiceIndex > current.candidates.length) {
+        const message = `Please pick a number from 1 to ${current.candidates.length}, or type "skip" (or "cancel").`;
+        this.state.messages.push({ role: 'assistant', content: message });
+        return message;
+      }
+      const chosen = current.candidates[choiceIndex - 1];
+      updateComplaint(current.complaintId, {
+        nycUniqueKey: chosen.uniqueKey,
+        nycStatus: chosen.status,
+        nycCheckedAt: new Date(),
+      });
+      queue.shift();
+      responseLine = `Linked ${current.label}: ${chosen.status} - ${chosen.complaintType} (key ${chosen.uniqueKey}).`;
+    }
+
+    const message = queue.length > 0
+      ? `${responseLine}\n\n${this.formatCandidatePrompt(queue[0]).join('\n')}`
+      : responseLine;
+    this.state.messages.push({ role: 'assistant', content: message });
+    return message;
   }
 
   reset(): void {
@@ -450,10 +516,21 @@ export class ConversationManager {
       awaitingConfirmation: false,
       awaitingSubmissionNumber: false,
       pendingComplaintId: null,
+      pendingCandidateChoices: [],
     };
   }
 
   getState(): ConversationState {
-    return { ...this.state };
+    return {
+      ...this.state,
+      ...(this.state.pendingCandidateChoices
+        ? {
+            pendingCandidateChoices: this.state.pendingCandidateChoices.map((choice) => ({
+              ...choice,
+              candidates: choice.candidates.map((cand) => ({ ...cand })),
+            })),
+          }
+        : {}),
+    };
   }
 }

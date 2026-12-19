@@ -1,3 +1,5 @@
+import type { TrackedSR } from '../tracking/nyc-opendata.js';
+
 export type ComplaintType =
   | 'illegal-parking'
   | 'heat-hot-water'
@@ -54,6 +56,12 @@ export interface ConversationMessage {
   content: string;
 }
 
+export interface PendingCandidateChoice {
+  complaintId: number;
+  label: string;
+  candidates: TrackedSR[];
+}
+
 export interface ConversationState {
   currentComplaint: Partial<ComplaintData> | null;
   gatheredFields: Record<string, string | boolean | null>;
@@ -63,4 +71,6 @@ export interface ConversationState {
   awaitingSubmissionNumber: boolean;
   /** The saved complaint id awaiting an SR number. */
   pendingComplaintId: number | null;
+  /** Ambiguous tracking matches waiting for the user to pick a candidate or skip. */
+  pendingCandidateChoices?: PendingCandidateChoice[];
 }
