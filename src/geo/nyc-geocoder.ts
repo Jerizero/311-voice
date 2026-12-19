@@ -69,25 +69,44 @@ export const NON_TRADITIONAL_LOCATION_TYPES: ReadonlySet<NYCLocation['locationTy
   'landmark',
 ]);
 
+const STREET_TOKEN_RE =
+  /\b(?:\d+(?:st|nd|rd|th)|street|st|avenue|ave|road|rd|drive|dr|boulevard|blvd|place|pl|parkway|pkwy|lane|ln|way|broadway|bowery)\b/i;
+
+const STREET_ADDRESS_RE =
+  /^\s*\d+(-\d+)?\s+\w+\s+(street|st|avenue|ave|road|rd|drive|dr|boulevard|blvd|place|pl|square|sq|circle|cir|plaza|plz)\b(?!\s+(?:bridge|park|station|terminal|monument|statue)\b)/i;
+
+function isAtIntersection(normalized: string): boolean {
+  const parts = normalized.split(/\bat\b/);
+  if (parts.length < 3) return false;
+  for (let i = 1; i < parts.length - 1; i++) {
+    if (STREET_TOKEN_RE.test(parts[i]) && STREET_TOKEN_RE.test(parts[i + 1])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Detects the type of location from natural language input
  */
 export function detectLocationType(input: string): NYCLocation['locationType'] {
   const normalized = input.toLowerCase();
 
-  if (/\band\b|\bat\b.*\bat\b|corner of|intersection/i.test(normalized)) return 'intersection';
-
-  // A leading house number ("100 Park Ave", "37-12 90th St") means place words are just street names.
-  const houseNumbered = /^\s*\d+(-\d+)?\s/.test(normalized);
-  if (!houseNumbered) {
-    if (/bridge/i.test(normalized)) return 'bridge';
-    if (/park\b/i.test(normalized)) return 'park';
-    if (/plaza|square|circle|monument|statue|terminal|station/i.test(normalized)) return 'landmark';
+  if (/\band\b|\bintersection\b|corner of/i.test(normalized) || isAtIntersection(normalized)) {
+    return 'intersection';
   }
 
-  if (/^\s*\d+(-\d+)?\s+\w+\s+(street|st|avenue|ave|road|rd|drive|dr|boulevard|blvd|place|pl)\b/i.test(normalized)) {
+  // Match numbered street addresses before place keywords so "100 Park Ave",
+  // "1 Washington Square N", and "2 Columbus Circle" aren't misclassified as
+  // parks or landmarks, while non-street numbered inputs like "100 Brooklyn Bridge"
+  // still fall through to bridge/park/landmark detection.
+  if (STREET_ADDRESS_RE.test(normalized)) {
     return 'street_address';
   }
+
+  if (/bridge/i.test(normalized)) return 'bridge';
+  if (/park\b/i.test(normalized)) return 'park';
+  if (/plaza|square|circle|monument|statue|terminal|station/i.test(normalized)) return 'landmark';
 
   return 'unknown';
 }

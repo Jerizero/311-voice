@@ -47,26 +47,33 @@ describe('extractCrossStreets', () => {
 });
 
 describe('detectLocationType', () => {
-  it('classifies numbered park, place, square, circle, and hyphenated streets without false place matches', () => {
+  it('classifies numbered park, place, square, circle, and hyphenated streets as street_address', () => {
     assert.equal(detectLocationType('100 Park Ave'), 'street_address');
     assert.equal(detectLocationType('  100 Park Ave'), 'street_address');
     assert.equal(detectLocationType('5 Park Place'), 'street_address');
     assert.equal(detectLocationType('37-12 90th Street'), 'street_address');
-    assert.equal(detectLocationType('1 Washington Square N'), 'unknown');
-    assert.equal(detectLocationType('2 Columbus Circle'), 'unknown');
+    assert.equal(detectLocationType('1 Washington Square N'), 'street_address');
+    assert.equal(detectLocationType('2 Columbus Circle'), 'street_address');
+    assert.equal(detectLocationType('123 Bridge Street'), 'street_address');
   });
 
-  it('matches intersections before house-number and place checks', () => {
+  it('matches intersections before street-address and place checks without false positives on free-text "at"', () => {
     assert.equal(detectLocationType('100 Park Ave and 42nd Street'), 'intersection');
     assert.equal(detectLocationType('at 5th Ave at 42nd Street'), 'intersection');
+    assert.equal(detectLocationType('at 135th at Broadway'), 'intersection');
     assert.equal(detectLocationType('corner of 5th and Main'), 'intersection');
     assert.equal(detectLocationType('intersection near Park Ave'), 'intersection');
+    assert.equal(detectLocationType('issue reported at lobby at entrance'), 'unknown');
+    assert.equal(detectLocationType('trash at Penn Station at entrance'), 'landmark');
   });
 
-  it('classifies bridges, parks, and landmarks including ordinal bridges and stations', () => {
+  it('classifies bridges, parks, and landmarks including numbered bridges, ordinal bridges, and stations', () => {
     assert.equal(detectLocationType('Brooklyn Bridge'), 'bridge');
+    assert.equal(detectLocationType('100 Brooklyn Bridge'), 'bridge');
+    assert.equal(detectLocationType('1 Manhattan Bridge'), 'bridge');
     assert.equal(detectLocationType('59th street bridge'), 'bridge');
     assert.equal(detectLocationType('Central Park'), 'park');
+    assert.equal(detectLocationType('1 Washington Square Park'), 'park');
     assert.equal(detectLocationType('Penn Station'), 'landmark');
     assert.equal(detectLocationType('Times Square'), 'landmark');
     assert.equal(detectLocationType('Columbus Circle'), 'landmark');
