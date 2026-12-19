@@ -109,4 +109,23 @@ describe('NYC GeoSearch & Autocomplete runtime guards', () => {
       console.log = origLog;
     }
   });
+
+  it('returns failure without throwing when all GeoSearch or Autocomplete labels are blank after sanitization', async () => {
+    const ansiOnly = {
+      features: [
+        { geometry: { coordinates: [-73.98, 40.75] }, properties: { label: '\x1b[31m   \x1b[0m' } },
+      ],
+    };
+    globalThis.fetch = json(ansiOnly);
+    const searchRes = await queryNYCGeoSearch('350 5th Ave');
+    assert.equal(searchRes.success, false);
+    assert.equal(searchRes.location, undefined);
+    assert.equal(searchRes.error, 'No results found for this location');
+
+    globalThis.fetch = json(ansiOnly);
+    const autoRes = await queryNYCAutocomplete('350 5th');
+    assert.equal(autoRes.success, false);
+    assert.equal(autoRes.location, undefined);
+    assert.equal(autoRes.error, 'No autocomplete results');
+  });
 });

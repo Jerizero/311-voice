@@ -994,12 +994,21 @@ export async function queryNYCGeoSearch(query: string): Promise<GeocoderResult> 
       };
     });
 
+    const topResult = results[0];
+    if (!topResult) {
+      console.log('[NYC GeoSearch] No results found');
+      return {
+        success: false,
+        error: 'No results found for this location',
+      };
+    }
+
     console.log(`[NYC GeoSearch] Found ${results.length} result(s)`);
-    console.log(`[NYC GeoSearch] Top result: "${sanitizeTerminalLine(results[0].formattedAddress ?? '')}" (${results[0].latitude}, ${results[0].longitude})`);
+    console.log(`[NYC GeoSearch] Top result: "${sanitizeTerminalLine(topResult.formattedAddress ?? '')}" (${topResult.latitude}, ${topResult.longitude})`);
 
     return {
       success: true,
-      location: results[0],
+      location: topResult,
       alternatives: results.slice(1),
     };
   } catch (error) {
@@ -1059,9 +1068,17 @@ export async function queryNYCAutocomplete(partialQuery: string): Promise<Geocod
       };
     });
 
+    const topResult = results[0];
+    if (!topResult) {
+      return {
+        success: false,
+        error: 'No autocomplete results',
+      };
+    }
+
     return {
       success: true,
-      location: results[0],
+      location: topResult,
       alternatives: results.slice(1),
     };
   } catch (error) {
