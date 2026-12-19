@@ -2,7 +2,7 @@
 
 import { createInterface } from 'readline';
 import { Command } from 'commander';
-import { ConversationManager } from './conversation/manager.js';
+import { ConversationManager, parseDraftCommand } from './conversation/manager.js';
 import { getAllTemplates } from './complaints/templates/index.js';
 import { promptLabel } from './conversation/prompt-label.js';
 
@@ -47,7 +47,7 @@ click. Paste back the SR number and I'll track its status for you.
 
 ${wrap('Types: ' + getAllTemplates().map((t) => t.displayName.toLowerCase()).join(' · '), 76)}
 
-Commands: "history" · "track" · "help" · "cancel" · "quit"
+Commands: "history" · "resume" · "log" · "delete" · "track" · "help" · "cancel" · "quit"
 `;
 
 const HELP = `
@@ -60,11 +60,14 @@ How this works:
 4. Run "track" a day or two later to check the live status via NYC Open Data.
 
 Commands:
-  history   list your complaints and their status
-  track     check filed complaints against NYC Open Data
-  cancel    drop the complaint in progress
-  help      show this (works any time)
-  quit      exit
+  history          list your complaints and their status
+  resume [id]      reopen a saved draft to finish filing
+  log <id> <sr>    attach an SR number to a saved draft
+  delete <id>      remove a saved draft
+  track            check filed complaints against NYC Open Data
+  cancel           drop the complaint in progress
+  help             show this (works any time)
+  quit             exit
 `;
 
 async function main() {
@@ -127,7 +130,9 @@ async function main() {
         return;
       }
 
-      if (midComplaint && (cmd === 'track' || cmd === 'history')) {
+      const draftCmd = parseDraftCommand(trimmed);
+
+      if (midComplaint && (cmd === 'track' || cmd === 'history' || draftCmd?.type === 'resume')) {
         console.log(`\nFinish this complaint first, or type cancel. (${promptLabel(state).slice(0, -2)})`);
         prompt();
         return;
@@ -145,6 +150,24 @@ async function main() {
 
       if (cmd === 'history') {
         console.log('\n' + manager.showHistory());
+        prompt();
+        return;
+      }
+
+      if (draftCmd) {
+        if (draftCmd.type === 'usage') {
+          console.log('\n' + draftCmd.message);
+        } else if (draftCmd.type === 'resume') {
+          try {
+            console.log('\n' + (await manager.resumeDraft(draftCmd.id)));
+          } catch (error) {
+            console.error('\n❌ Error:', error instanceof Error ? error.message : 'unknown');
+          }
+        } else if (draftCmd.type === 'log') {
+          console.log('\n' + manager.logDraftSubmission(draftCmd.id, draftCmd.srInput));
+        } else if (draftCmd.type === 'delete') {
+          console.log('\n' + manager.deleteDraft(draftCmd.id));
+        }
         prompt();
         return;
       }
