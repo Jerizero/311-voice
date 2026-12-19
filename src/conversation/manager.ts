@@ -45,8 +45,8 @@ export type DraftCommand =
   | { type: 'usage'; message: string; id?: number };
 
 /**
- * Parse a direct draft CLI command only when its verb, arity, and ID argument are valid,
- * letting natural-language replies (e.g. "log blocking sidewalk", "delete that") fall through.
+ * Parse a direct draft CLI command only when its verb, arity, ID, and (for `log`) SR argument are valid,
+ * letting natural-language replies (e.g. "log blocking sidewalk", "log 3 feet", "delete that") fall through.
  */
 export function parseDraftCommand(input: string): DraftCommand | null {
   const trimmed = input.trim();
@@ -63,7 +63,9 @@ export function parseDraftCommand(input: string): DraftCommand | null {
     return parts.length === 2 && id !== null ? { type: 'delete', id } : null;
   }
   if (verb === 'log' && id !== null) {
-    if (parts.length === 3) return { type: 'log', id, srInput: parts[2] };
+    if (parts.length === 3 && parseServiceRequestNumber(parts[2]) !== null) {
+      return { type: 'log', id, srInput: parts[2] };
+    }
     const hasSplitSr =
       (parts.length === 4 && /^311-?$/i.test(parts[2]) && /^\d{5,}$/.test(parts[3])) ||
       (parts.length >= 4 && parts.slice(2).some((token) => /^(311-\d{5,}|\d{7,})$/i.test(token)));

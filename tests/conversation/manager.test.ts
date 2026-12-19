@@ -289,13 +289,20 @@ describe('ConversationManager', () => {
       id: 3,
       srInput: '311-27497400',
     });
+    assert.deepEqual(parseDraftCommand('log 3 27497400'), {
+      type: 'log',
+      id: 3,
+      srInput: '27497400',
+    });
     assert.equal(parseDraftCommand('log 3 311 27497400')?.type, 'usage');
     assert.equal(parseDraftCommand('log 3 sr 27497400')?.type, 'usage');
     assert.equal(parseDraftCommand('log 3 sr 311-27497400')?.type, 'usage');
 
-    // Free text and incomplete/non-ID phrases fall through to processMessage
+    // Free text and incomplete/non-ID/non-SR phrases fall through to processMessage
     assert.equal(parseDraftCommand('log'), null);
     assert.equal(parseDraftCommand('log blocking sidewalk'), null);
+    assert.equal(parseDraftCommand('log 3 feet'), null);
+    assert.equal(parseDraftCommand('log 3 10001'), null);
     assert.equal(parseDraftCommand('log 3 feet wide'), null);
     assert.equal(parseDraftCommand('log 3 blocks from 10001'), null);
     assert.equal(parseDraftCommand('delete'), null);
