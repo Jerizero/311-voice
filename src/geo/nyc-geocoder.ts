@@ -61,17 +61,52 @@ export interface GeocoderResult {
   error?: string;
 }
 
+/** Location types that represent non-traditional addresses requiring manual map pinning. */
+export const NON_TRADITIONAL_LOCATION_TYPES: ReadonlySet<NYCLocation['locationType']> = new Set([
+  'intersection',
+  'bridge',
+  'park',
+  'landmark',
+]);
+
+const STREET_TOKEN_RE =
+  /\b(?:\d+(?:st|nd|rd|th)|street|st|avenue|ave|road|rd|drive|dr|boulevard|blvd|place|pl|parkway|pkwy|lane|ln|way|broadway|bowery)\b/i;
+
+const STREET_ADDRESS_RE =
+  /^\s*\d+(-\d+)?\s+\w+\s+(street|st|avenue|ave|road|rd|drive|dr|boulevard|blvd|place|pl|square|sq|circle|cir|plaza|plz)\b(?!\s+(?:bridge|park|station|terminal|monument|statue)\b)/i;
+
+function isAtIntersection(normalized: string): boolean {
+  const parts = normalized.split(/\bat\b/);
+  if (parts.length < 3) return false;
+  for (let i = 1; i < parts.length - 1; i++) {
+    if (STREET_TOKEN_RE.test(parts[i]) && STREET_TOKEN_RE.test(parts[i + 1])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Detects the type of location from natural language input
  */
 export function detectLocationType(input: string): NYCLocation['locationType'] {
   const normalized = input.toLowerCase();
 
+  if (/\band\b|\bintersection\b|corner of/i.test(normalized) || isAtIntersection(normalized)) {
+    return 'intersection';
+  }
+
+  // Match numbered street addresses before place keywords so "100 Park Ave",
+  // "1 Washington Square N", and "2 Columbus Circle" aren't misclassified as
+  // parks or landmarks, while non-street numbered inputs like "100 Brooklyn Bridge"
+  // still fall through to bridge/park/landmark detection.
+  if (STREET_ADDRESS_RE.test(normalized)) {
+    return 'street_address';
+  }
+
   if (/bridge/i.test(normalized)) return 'bridge';
   if (/park\b/i.test(normalized)) return 'park';
-  if (/\band\b|\bintersection\b|corner of/i.test(normalized)) return 'intersection';
   if (/plaza|square|circle|monument|statue|terminal|station/i.test(normalized)) return 'landmark';
-  if (/^\d+\s+\w+\s+(street|st|avenue|ave|road|rd|drive|dr|boulevard|blvd)/i.test(normalized)) return 'street_address';
 
   return 'unknown';
 }
