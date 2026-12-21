@@ -4,6 +4,7 @@ export const noiseResidentialTemplate: ComplaintTemplate = {
   type: 'noise-residential',
   displayName: 'Residential Noise',
   description: 'Report noise from a residence (loud music, party, banging, talking)',
+  locationField: 'address',
   requiredFields: [
     {
       name: 'address',

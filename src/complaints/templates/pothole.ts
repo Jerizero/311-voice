@@ -4,6 +4,7 @@ export const potholeTemplate: ComplaintTemplate = {
   type: 'pothole',
   displayName: 'Pothole',
   description: 'Report a pothole or street surface defect',
+  locationField: 'location',
   requiredFields: [
     {
       name: 'location',
