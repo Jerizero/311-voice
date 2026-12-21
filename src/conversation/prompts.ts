@@ -1,5 +1,5 @@
-import type { ComplaintType, ComplaintTemplate, ConversationMessage } from '../complaints/types.js';
-import { getAllTemplates, getTemplate } from '../complaints/templates/index.js';
+import type { ComplaintTemplate, ConversationMessage } from '../complaints/types.js';
+import { getAllTemplates } from '../complaints/templates/index.js';
 
 export function buildClassificationPrompt(userMessage: string, history: ConversationMessage[]): string {
   const templateInfo = getAllTemplates()
@@ -159,7 +159,7 @@ export function buildConfirmationSummary(
 
   lines.push(`${'='.repeat(50)}`);
   lines.push('');
-  lines.push('Type "submit" to file this complaint, or "edit" to make changes.');
+  lines.push('Type "yes" to file this complaint, "edit" to make changes, or "cancel" to drop it.');
 
   return lines.join('\n');
 }

@@ -1,7 +1,7 @@
-import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import type { ComplaintType } from '../complaints/types.js';
 import { getTemplate } from '../complaints/templates/index.js';
-import { geocodeNYCLocation } from '../geo/nyc-geocoder.js';
+import { geocodeNYCLocation, NON_TRADITIONAL_LOCATION_TYPES } from '../geo/nyc-geocoder.js';
 import { isNonTraditionalAddress } from './portal-helpers.js';
 import { PORTAL_URLS } from './selectors.js';
 import { logger } from '../utils/logger.js';
@@ -14,7 +14,7 @@ const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const LOCATION_FIELD_KEYS = ['address', 'location', 'intersection', 'crossStreets'];
 
 /** Geocoder location types that the portal can't pin from a text search alone. */
-const MANUAL_PIN_TYPES = ['intersection', 'bridge', 'landmark', 'park'];
+const MANUAL_PIN_TYPES = NON_TRADITIONAL_LOCATION_TYPES;
 
 export interface HandoffField {
   label: string;
@@ -73,11 +73,10 @@ function buildDescription(
   }
   if (detailParts.length > 0) desc += ' ' + detailParts.join('. ') + '.';
 
-  if (ctx.locationInput) {
-    const lower = ctx.locationInput.toLowerCase();
-    if (lower.includes('bridge')) {
+  if (ctx.locationInput && isNonTraditionalAddress(ctx.locationInput)) {
+    if (/bridge/i.test(ctx.locationInput)) {
       desc += ' Note: this is a pedestrian bridge/walkway requiring city maintenance.';
-    } else if (isNonTraditionalAddress(ctx.locationInput)) {
+    } else {
       desc += ' Note: this is an intersection/non-standard location.';
     }
   }
@@ -114,7 +113,7 @@ export async function prepareHandoff(
         borough = geo.location.borough;
         formattedAddress = geo.location.formattedAddress;
         geocodeConfidence = geo.location.confidence;
-        if (MANUAL_PIN_TYPES.includes(geo.location.locationType)) needsManualPin = true;
+        if (MANUAL_PIN_TYPES.has(geo.location.locationType)) needsManualPin = true;
       }
     } catch (error) {
       logger.debug('  → Geocoding failed, continuing without coordinates:', error);

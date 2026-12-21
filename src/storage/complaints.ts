@@ -64,9 +64,9 @@ export function updateComplaint(
     latitude: number;
     longitude: number;
     borough: string;
-    nycUniqueKey: string;
-    nycStatus: string;
-    nycCheckedAt: Date;
+    nycUniqueKey: string | null;
+    nycStatus: string | null;
+    nycCheckedAt: Date | null;
   }>
 ): ComplaintData | null {
   const sets: string[] = [];
@@ -110,7 +110,7 @@ export function updateComplaint(
   }
   if (updates.nycCheckedAt !== undefined) {
     sets.push('nyc_checked_at = ?');
-    values.push(updates.nycCheckedAt.toISOString());
+    values.push(updates.nycCheckedAt ? updates.nycCheckedAt.toISOString() : null);
   }
 
   if (sets.length === 0) return getComplaint(id);
@@ -149,10 +149,4 @@ export function listComplaints(filters?: {
   const stmt = getDb().prepare(query);
   const rows = stmt.all(...params) as DbComplaint[];
   return rows.map(toComplaintData);
-}
-
-export function deleteComplaint(id: number): boolean {
-  const stmt = getDb().prepare('DELETE FROM complaints WHERE id = ?');
-  const result = stmt.run(id);
-  return result.changes > 0;
 }

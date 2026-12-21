@@ -28,4 +28,5 @@ export const rodentTemplate: ComplaintTemplate = {
     },
   ],
   portalCategory: 'Rodent',
+  openDataComplaintTypes: ['Rodent'],
 };
