@@ -1,6 +1,7 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  detectLocationType,
   extractCrossStreets,
   geocodeNYCLocation,
   queryNYCAutocomplete,
@@ -85,5 +86,112 @@ describe('NYC GeoSearch & Autocomplete runtime guards', () => {
     assert.equal(res.success, true);
     assert.equal(res.location?.formattedAddress, '123 Main Street, New York, NY');
     assert.equal(res.location?.latitude, undefined);
+  });
+});
+
+const STANDARD_NYC_ADDRESSES = [
+  '123 Broadway, SoHo',
+  '200 Central Park South',
+  '2 Columbus Circle',
+  '31-10 Steinway St, Astoria',
+  '100 Park Ave',
+  '50 Bridge St, Brooklyn',
+  '41-15 44th St',
+  '37-12 90th St, Queens',
+  '100 West 42nd St',
+];
+
+describe('detectLocationType', () => {
+  it('classifies standard NYC street addresses, intersections, bridges, parks, and landmarks', () => {
+    const cases: [string, ReturnType<typeof detectLocationType>][] = [
+      ...STANDARD_NYC_ADDRESSES.map((addr): [string, ReturnType<typeof detectLocationType>] => [addr, 'street_address']),
+      ['100 Park Ave and 42nd Street', 'intersection'],
+      ['135th and Broadway', 'intersection'],
+      ['Broadway & 7th Ave', 'intersection'],
+      ['Brooklyn Bridge', 'bridge'],
+      ['59th Street Bridge', 'bridge'],
+      ['Central Park', 'park'],
+      ['Columbus Circle', 'landmark'],
+      ['Times Square', 'landmark'],
+    ];
+    for (const [input, expected] of cases) {
+      assert.equal(detectLocationType(input), expected, input);
+    }
+  });
+});
+
+describe('geocodeNYCLocation guarded landmark lookup', () => {
+  it('queries NYC GeoSearch instead of returning landmark centers for standard addresses and qualified locations', async () => {
+    delete process.env.GEO_OFFLINE;
+    const queried: string[] = [];
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      queried.push(String(url));
+      return new Response(
+        JSON.stringify({
+          features: [{
+            geometry: { coordinates: [-73.99, 40.75] },
+            properties: { label: 'Exact GeoSearch Match, NY', layer: 'address', borough: 'Manhattan', confidence: 0.99 },
+          }],
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+
+    const inputs = [
+      '123 Broadway, SoHo',
+      '200 Central Park South',
+      '2 Columbus Circle',
+      '31-10 Steinway St, Astoria',
+      'Broadway and Prince St, SoHo',
+      'Broadway, SoHo',
+    ];
+    for (const input of inputs) {
+      const res = await geocodeNYCLocation(input);
+      assert.equal(res.success, true, input);
+      assert.equal(res.location?.formattedAddress, 'Exact GeoSearch Match, NY', input);
+      assert.equal(res.location?.latitude, 40.75, input);
+      assert.equal(res.location?.longitude, -73.99, input);
+    }
+    assert.equal(queried.length, inputs.length);
+  });
+
+  it('succeeds offline with isStandardAddress: true and no landmark coords for all standard addresses', async () => {
+    process.env.GEO_OFFLINE = '1';
+    for (const addr of STANDARD_NYC_ADDRESSES) {
+      const res = await geocodeNYCLocation(addr);
+      assert.equal(res.success, true, addr);
+      assert.equal(res.location?.isStandardAddress, true, addr);
+      assert.equal(res.location?.locationType, 'street_address', addr);
+      assert.equal(res.location?.latitude, undefined, addr);
+      assert.equal(res.location?.longitude, undefined, addr);
+    }
+  });
+
+  it('preserves instant NYC_LANDMARKS lookup for standalone landmarks, parks, bridges, transit hubs, and neighborhoods', async () => {
+    delete process.env.GEO_OFFLINE;
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      throw new Error('should not call fetch for known landmarks');
+    }) as typeof fetch;
+
+    const cases: [string, ReturnType<typeof detectLocationType>][] = [
+      ['Central Park', 'park'],
+      ['Brooklyn Bridge', 'bridge'],
+      ['Times Square', 'landmark'],
+      ['Columbus Circle', 'landmark'],
+      ['Grand Central', 'landmark'],
+      ['SoHo', 'landmark'],
+      ['Astoria, Queens', 'landmark'],
+    ];
+    for (const [input, expectedType] of cases) {
+      const res = await geocodeNYCLocation(input);
+      assert.equal(res.success, true, input);
+      assert.equal(res.location?.isStandardAddress, false, input);
+      assert.equal(res.location?.locationType, expectedType, input);
+      assert.equal(typeof res.location?.latitude, 'number', input);
+      assert.equal(typeof res.location?.longitude, 'number', input);
+    }
+    assert.equal(fetchCalled, false);
   });
 });
