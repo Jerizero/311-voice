@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 
-import { createInterface } from 'readline';
+import { createInterface } from 'node:readline';
 import { Command } from 'commander';
 import { ConversationManager } from './conversation/manager.js';
 import { getAllTemplates } from './complaints/templates/index.js';
 import { promptLabel } from './conversation/prompt-label.js';
 import { withProgress, progressLabelForMessage } from './utils/progress.js';
+import { loadEnv } from './utils/env.js';
 
 const program = new Command();
 
@@ -69,10 +70,13 @@ Commands:
 `;
 
 async function main() {
+  loadEnv();
+
   // Check for API key
   if (!process.env.GEMINI_API_KEY && !process.env.GOOGLE_API_KEY) {
     console.error('\n❌ GEMINI_API_KEY environment variable not set.');
-    console.error('   Set it with: export GEMINI_API_KEY=your_key_here\n');
+    console.error('   Copy .env.example to .env and set GEMINI_API_KEY,');
+    console.error('   or run: export GEMINI_API_KEY=your_key_here\n');
     process.exit(1);
   }
 

@@ -1,7 +1,6 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  calculateMapClickPosition,
   extractCrossStreets,
   geocodeNYCLocation,
   queryNYCAutocomplete,
@@ -110,9 +109,6 @@ describe('geocoder debug log gating', () => {
 
     globalThis.fetch = (async () => { throw new DOMException('timed out', 'TimeoutError'); }) as typeof fetch;
     await geocodeNYCLocation('5th Ave and 42nd St');
-
-    calculateMapClickPosition(40.7484, -73.9857, 40.7484, -73.9857, { width: 800, height: 600 }, 14);
-    calculateMapClickPosition(41.5, -73.9857, 40.7484, -73.9857, { width: 800, height: 600 }, 14);
   }
 
   it('emits zero console.log or console.error calls under default LOG_LEVEL', async () => {
@@ -150,11 +146,10 @@ describe('geocoder debug log gating', () => {
     }
 
     assert.equal(errorCalls.length, 0);
-    assert.ok(logCalls.length >= 10, `expected debug log calls, got ${logCalls.length}`);
+    assert.ok(logCalls.length >= 8, `expected debug log calls, got ${logCalls.length}`);
     assert.ok(logCalls.every((args) => args[0] === '[DEBUG]'));
     const joined = logCalls.map((args) => args.join(' ')).join('\n');
     assert.match(joined, /\[Geocoder\]/);
-    assert.match(joined, /\[MapCalc\]/);
     assert.match(joined, /\[NYC GeoSearch\]/);
   });
 });

@@ -1,7 +1,7 @@
 import Database, { type Database as DatabaseType } from 'better-sqlite3';
-import { join } from 'path';
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'fs';
-import { homedir } from 'os';
+import { join } from 'node:path';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
+import { homedir } from 'node:os';
 
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
@@ -19,14 +19,6 @@ const SCHEMA = `
     confirmation_number TEXT,
     created_at TEXT DEFAULT (datetime('now')),
     submitted_at TEXT
-  );
-
-  CREATE TABLE IF NOT EXISTS conversations (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    complaint_id INTEGER REFERENCES complaints(id),
-    role TEXT NOT NULL,
-    content TEXT NOT NULL,
-    created_at TEXT DEFAULT (datetime('now'))
   );
 
   CREATE INDEX IF NOT EXISTS idx_complaints_type ON complaints(type);
@@ -127,7 +119,12 @@ export function closeDb(): void {
 /** Reset database state (for test isolation) */
 export function resetDb(): void {
   if (db) {
-    db.prepare('DELETE FROM conversations').run();
+    const hasConversations = db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversations'")
+      .get();
+    if (hasConversations) {
+      db.prepare('DELETE FROM conversations').run();
+    }
     db.prepare('DELETE FROM complaints').run();
   }
 }
