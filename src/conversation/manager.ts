@@ -2,16 +2,15 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import type {
   ComplaintType,
   ConversationState,
-  ConversationMessage,
 } from '../complaints/types.js';
-import { getTemplate, getAllTemplates } from '../complaints/templates/index.js';
+import { getTemplate, getAllTemplates, isValidComplaintType } from '../complaints/templates/index.js';
 import {
   buildClassificationPrompt,
   buildFollowUpPrompt,
   buildExtractionPrompt,
   buildConfirmationSummary,
 } from './prompts.js';
-import { createComplaint, updateComplaint, listComplaints } from '../storage/complaints.js';
+import { createComplaint, getComplaint, updateComplaint, listComplaints } from '../storage/complaints.js';
 import { prepareHandoff, openInBrowser, formatHandoff, extractLocationValue } from '../submission/assisted.js';
 import { findCandidates, getStatusByUniqueKey, type TrackedSR } from '../tracking/nyc-opendata.js';
 import { extractCrossStreets } from '../geo/nyc-geocoder.js';
@@ -27,6 +26,35 @@ function parseServiceRequestNumber(text: string): string | null {
 const MODEL_NAME = 'gemini-3.1-pro-preview';
 
 export type GenerateFn = (prompt: string) => Promise<string>;
+
+/** Check whether a candidate's complaintType matches the template's Open Data types (case-insensitive). */
+function matchesComplaintType(candidateType: string, allowedTypes?: string[]): boolean {
+  if (!allowedTypes || allowedTypes.length === 0) return true;
+  const normalized = candidateType.trim().toLowerCase();
+  return allowedTypes.some((t) => t.trim().toLowerCase() === normalized);
+}
+
+/** Check whether an extracted or stored field value is non-blank (accepting booleans including false). */
+function isValidFieldValue(value: unknown): value is string | boolean {
+  if (typeof value === 'boolean') return true;
+  if (typeof value === 'string') return value.trim().length > 0;
+  return false;
+}
+
+/** Keep only non-blank string and boolean entries from a parsed LLM field payload. */
+function sanitizeExtractedFields(raw: unknown): Record<string, string | boolean> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+  const sanitized: Record<string, string | boolean> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (isValidFieldValue(value)) {
+      sanitized[key] = value;
+    }
+  }
+  return sanitized;
+}
 
 /** Parse a JSON response from the LLM, stripping markdown fences and validating. */
 export function parseJsonResponse<T>(text: string): T | null {
@@ -97,16 +125,16 @@ export class ConversationManager {
     const responseText = await this.generate(prompt);
 
     const parsed = parseJsonResponse<{
-      complaintType?: ComplaintType | null;
+      complaintType?: unknown;
       confidence?: number;
-      extractedFields?: Record<string, string>;
+      extractedFields?: unknown;
       needsClarification?: boolean;
       clarificationQuestion?: string;
       intent?: 'history' | 'cancel';
       query?: string;
     }>(responseText);
 
-    if (!parsed) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return "I couldn't understand that. Could you describe what you'd like to report?";
     }
 
@@ -125,9 +153,13 @@ export class ConversationManager {
       return clarification;
     }
 
-    if (parsed.complaintType && parsed.confidence && parsed.confidence > 0.5) {
+    if (
+      isValidComplaintType(parsed.complaintType) &&
+      typeof parsed.confidence === 'number' &&
+      parsed.confidence > 0.5
+    ) {
       this.state.currentComplaint = { type: parsed.complaintType };
-      this.state.gatheredFields = parsed.extractedFields || {};
+      this.state.gatheredFields = sanitizeExtractedFields(parsed.extractedFields);
 
       if (this.hasAllRequiredFields()) {
         return this.showConfirmation();
@@ -147,18 +179,59 @@ export class ConversationManager {
   private async continueGathering(userMessage: string): Promise<string> {
     const template = getTemplate(this.state.currentComplaint!.type as ComplaintType);
 
-    const lower = userMessage.toLowerCase();
+    const lower = userMessage.toLowerCase().trim();
     if (lower === 'cancel' || lower === 'nevermind' || lower === 'never mind') {
       this.reset();
       return 'Okay, cancelled. What would you like to do?';
     }
 
+    const isEditTurn = this.hasAllRequiredFields();
+    if (isEditTurn && (lower === 'yes' || lower === 'submit' || lower === 'confirm')) {
+      return this.submitComplaint();
+    }
+
+    const templateFields = [...template.requiredFields, ...template.optionalFields];
+    const fieldByName = new Map(templateFields.map((f) => [f.name, f]));
+
     const extractPrompt = buildExtractionPrompt(template, userMessage, this.state.gatheredFields);
     const responseText = await this.generate(extractPrompt);
 
-    const extracted = parseJsonResponse<Record<string, string>>(responseText);
-    if (extracted) {
-      Object.assign(this.state.gatheredFields, extracted);
+    const extracted = parseJsonResponse<Record<string, unknown>>(responseText);
+    let changed = false;
+    if (extracted && typeof extracted === 'object' && !Array.isArray(extracted)) {
+      for (const [key, value] of Object.entries(extracted)) {
+        const field = fieldByName.get(key);
+        if (!field) continue;
+        if (value === undefined) continue;
+        if (value === null) {
+          if (
+            !field.required &&
+            this.state.gatheredFields[key] !== undefined &&
+            this.state.gatheredFields[key] !== null
+          ) {
+            delete this.state.gatheredFields[key];
+            changed = true;
+          }
+          continue;
+        }
+        if (typeof value === 'boolean' && field.type !== 'boolean') continue;
+        if (!isValidFieldValue(value)) continue;
+
+        if (this.state.gatheredFields[key] !== value) {
+          this.state.gatheredFields[key] = value;
+          changed = true;
+        }
+      }
+    }
+
+    if (isEditTurn && !changed) {
+      const fieldLabels = templateFields.map((f) => f.label).join(', ');
+      const summary = buildConfirmationSummary(template, this.state.gatheredFields);
+      const noChangeMessage =
+        `No details were changed. You can update: ${fieldLabels}.\n${summary}`;
+      this.state.awaitingConfirmation = true;
+      this.state.messages.push({ role: 'assistant', content: noChangeMessage });
+      return noChangeMessage;
     }
 
     if (this.hasAllRequiredFields()) {
@@ -171,11 +244,12 @@ export class ConversationManager {
   }
 
   private hasAllRequiredFields(): boolean {
-    if (!this.state.currentComplaint?.type) return false;
+    const type = this.state.currentComplaint?.type;
+    if (!isValidComplaintType(type)) return false;
 
-    const template = getTemplate(this.state.currentComplaint.type as ComplaintType);
-    return template.requiredFields.every(
-      (f) => this.state.gatheredFields[f.name] !== undefined && this.state.gatheredFields[f.name] !== null
+    const template = getTemplate(type);
+    return template.requiredFields.every((f) =>
+      isValidFieldValue(this.state.gatheredFields[f.name])
     );
   }
 
@@ -359,6 +433,7 @@ export class ConversationManager {
             latitude: c.latitude,
             longitude: c.longitude,
             borough: c.borough ?? undefined,
+            complaintTypes: template.openDataComplaintTypes,
             filedAfter,
             windowDays: 3,
             limit: 3,
@@ -372,6 +447,7 @@ export class ConversationManager {
             candidates = await findCandidates({
               crossStreets,
               borough: c.borough ?? undefined,
+              complaintTypes: template.openDataComplaintTypes,
               filedAfter,
               windowDays: 3,
               limit: 5,
@@ -385,11 +461,14 @@ export class ConversationManager {
         }
 
         const best = candidates[0];
+        const typeMatches =
+          best !== undefined && matchesComplaintType(best.complaintType, template.openDataComplaintTypes);
         // Geo: confident within 120m. Cross-street: confident only if a single hit.
         const confident =
-          mode === 'geo'
+          typeMatches &&
+          (mode === 'geo'
             ? best?.distanceMeters !== undefined && best.distanceMeters <= 120
-            : candidates.length === 1;
+            : candidates.length === 1);
 
         if (best && confident) {
           updateComplaint(c.id!, {
@@ -415,6 +494,28 @@ export class ConversationManager {
       }
     }
     return lines.join('\n');
+  }
+
+  /** Clear the saved NYC Open Data link on a complaint so the next `track` searches again. */
+  unlinkComplaint(id: number): string {
+    if (!Number.isInteger(id) || id <= 0) {
+      return 'Please provide a valid complaint ID (e.g. "unlink 1").';
+    }
+    const complaint = getComplaint(id);
+    if (!complaint) {
+      return `Complaint #${id} not found. Type "history" to see your complaints.`;
+    }
+    if (!complaint.nycUniqueKey) {
+      return `Complaint #${id} is not linked to an NYC Open Data record.`;
+    }
+    const previousKey = complaint.nycUniqueKey;
+    updateComplaint(id, {
+      nycUniqueKey: null,
+      nycStatus: null,
+      nycCheckedAt: null,
+    });
+    const template = getTemplate(complaint.type);
+    return `Unlinked #${id} ${template.displayName} (was key ${previousKey}). Run "track" to search for a new match.`;
   }
 
   reset(): void {

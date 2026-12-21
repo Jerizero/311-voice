@@ -44,4 +44,5 @@ export const trafficSignalTemplate: ComplaintTemplate = {
     },
   ],
   portalCategory: 'Traffic Signal',
+  openDataComplaintTypes: ['Traffic Signal Condition'],
 };

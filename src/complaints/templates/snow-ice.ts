@@ -34,4 +34,5 @@ export const snowIceTemplate: ComplaintTemplate = {
     },
   ],
   portalCategory: 'Snow or Ice',
+  openDataComplaintTypes: ['Snow or Ice', 'Snow'],
 };

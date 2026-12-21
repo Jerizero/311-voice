@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
@@ -296,6 +296,49 @@ describe('prepareHandoff for heat-hot-water', () => {
       } else {
         process.env.GEO_OFFLINE = prevOffline;
       }
+    }
+  });
+});
+
+describe('prepareHandoff', () => {
+  const originalGeoOffline = process.env.GEO_OFFLINE;
+  afterEach(() => {
+    if (originalGeoOffline === undefined) delete process.env.GEO_OFFLINE;
+    else process.env.GEO_OFFLINE = originalGeoOffline;
+  });
+
+  it('sets needsManualPin: false and omits bridge notes for standard NYC street addresses', async () => {
+    process.env.GEO_OFFLINE = '1';
+    const addresses = [
+      '123 Broadway, SoHo',
+      '200 Central Park South',
+      '2 Columbus Circle',
+      '31-10 Steinway St, Astoria',
+      '100 Park Ave',
+      '50 Bridge St, Brooklyn',
+      '41-15 44th St',
+      '37-12 90th St, Queens',
+      '100 West 42nd St',
+    ];
+    for (const address of addresses) {
+      const handoff = await prepareHandoff('snow-ice', { address });
+      assert.equal(handoff.needsManualPin, false, address);
+      assert.ok(!handoff.description.includes('pedestrian bridge'), address);
+      assert.ok(!handoff.description.includes('non-standard location'), address);
+    }
+  });
+
+  it('keeps needsManualPin: true and bridge note for non-traditional landmarks and bridges', async () => {
+    process.env.GEO_OFFLINE = '1';
+    const bridge = await prepareHandoff('snow-ice', { address: 'Brooklyn Bridge' });
+    assert.equal(bridge.needsManualPin, true);
+    assert.ok(bridge.description.includes('pedestrian bridge/walkway'));
+
+    for (const place of ['Central Park', 'Times Square', '135th and Broadway']) {
+      const handoff = await prepareHandoff('snow-ice', { address: place });
+      assert.equal(handoff.needsManualPin, true, place);
+      assert.ok(handoff.description.includes('non-standard location'), place);
+      assert.ok(!handoff.description.includes('pedestrian bridge'), place);
     }
   });
 });

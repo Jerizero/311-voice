@@ -29,4 +29,5 @@ export const missedCollectionTemplate: ComplaintTemplate = {
     },
   ],
   portalCategory: 'Missed Collection',
+  openDataComplaintTypes: ['Missed Collection', 'Missed Collection (All Materials)'],
 };

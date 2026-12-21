@@ -28,6 +28,8 @@ export interface ComplaintTemplate {
   requiredFields: Field[];
   optionalFields: Field[];
   portalCategory: string;
+  /** Exact NYC Open Data (erm2-nwe9) complaint_type values for status tracking. */
+  openDataComplaintTypes?: string[];
 }
 
 export interface ComplaintData {
