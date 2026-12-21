@@ -5,13 +5,10 @@
  * translating natural language descriptions into coordinates and formatted
  * addresses that NYC 311's system can accept.
  *
- * IMPLEMENTATION STATUS: Stub - needs geocoding service integration
- *
- * Future implementation options:
- * 1. Google Maps Geocoding API
- * 2. NYC Open Data / GeoSearch API (https://geosearch.planninglabs.nyc/)
- * 3. OpenStreetMap Nominatim
- * 4. Mapbox Geocoding API
+ * Geocoding strategy:
+ * 1. Local NYC landmarks lookup table
+ * 2. NYC GeoSearch API (https://geosearch.planninglabs.nyc/) for addresses, intersections, and autocomplete
+ * 3. Pattern-based matching fallback when offline or when GeoSearch returns no match
  */
 
 import { fetchJson, isRecord } from '../utils/http.js';
@@ -62,17 +59,34 @@ export interface GeocoderResult {
   error?: string;
 }
 
+/** Location types that represent non-traditional addresses requiring manual map pinning. */
+export const NON_TRADITIONAL_LOCATION_TYPES: ReadonlySet<NYCLocation['locationType']> = new Set([
+  'intersection',
+  'bridge',
+  'park',
+  'landmark',
+]);
+
+const INTERSECTION_RE = /\band\b|\s&\s|\bat\b.*\bat\b|\bintersection\b|\bcorner of\b/i;
+const HOUSE_NUMBERED_STREET_RE = /^\s*\d+(?:-\d+)?\s+(?=.*[a-z])\S/i;
+const TRAILING_LOCALE_RE =
+  /,\s*(?:manhattan|brooklyn|queens|(?:the\s+)?bronx|staten island|new york city|new york|nyc|ny)\s*$/i;
+const LEADING_PREP_RE = /^(?:(?:at|in|on|near|by)\s+)?(?:the\s+)?/i;
+
 /**
- * Detects the type of location from natural language input
+ * Detects the type of location from natural language input.
+ * Priority: intersections first, then numbered street addresses (including Queens
+ * hyphenated numbers, multi-word names, directional prefixes, and place-word streets),
+ * then non-traditional places (bridges, parks, landmarks).
  */
 export function detectLocationType(input: string): NYCLocation['locationType'] {
-  const normalized = input.toLowerCase();
+  const normalized = input.trim();
 
+  if (INTERSECTION_RE.test(normalized)) return 'intersection';
+  if (HOUSE_NUMBERED_STREET_RE.test(normalized)) return 'street_address';
   if (/bridge/i.test(normalized)) return 'bridge';
   if (/park\b/i.test(normalized)) return 'park';
-  if (/\band\b|\bintersection\b|corner of/i.test(normalized)) return 'intersection';
   if (/plaza|square|circle|monument|statue|terminal|station/i.test(normalized)) return 'landmark';
-  if (/^\d+\s+\w+\s+(street|st|avenue|ave|road|rd|drive|dr|boulevard|blvd)/i.test(normalized)) return 'street_address';
 
   return 'unknown';
 }
@@ -567,21 +581,49 @@ const NYC_LANDMARKS: Record<string, { lat: number; lng: number; address: string;
 };
 
 /**
+ * Match a standalone known landmark, park, bridge, transit hub, or neighborhood.
+ * Uses whole-phrase matching after stripping optional leading prepositions/articles
+ * and trailing borough/city/state qualifiers so neighborhood qualifiers or substrings
+ * never hijack exact locations.
+ */
+function matchKnownLandmark(
+  input: string
+): [string, (typeof NYC_LANDMARKS)[string]] | null {
+  let candidate = input
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/[.\s]+$/, '')
+    .replace(LEADING_PREP_RE, '');
+
+  while (TRAILING_LOCALE_RE.test(candidate)) {
+    candidate = candidate.replace(TRAILING_LOCALE_RE, '').trim();
+  }
+
+  if (candidate && Object.prototype.hasOwnProperty.call(NYC_LANDMARKS, candidate)) {
+    return [candidate, NYC_LANDMARKS[candidate]];
+  }
+  return null;
+}
+
+/**
  * Attempts to geocode an NYC location from natural language input
  *
  * Strategy:
- * 1. Check known landmarks first (instant, no API call)
+ * 1. Check known landmarks first for non-street-address, non-intersection inputs (instant, no API call)
  * 2. Try NYC GeoSearch API (free, NYC-specific)
  * 3. Fall back to pattern matching for basic formatting
  */
 export async function geocodeNYCLocation(input: string): Promise<GeocoderResult> {
   const locationType = detectLocationType(input);
   const crossStreets = extractCrossStreets(input);
-  const normalized = input.toLowerCase();
 
-  // 1. Check known landmarks first (no API call needed)
-  for (const [landmark, data] of Object.entries(NYC_LANDMARKS)) {
-    if (normalized.includes(landmark)) {
+  // 1. Check known landmarks only when input is not a standard street address or intersection
+  if (locationType !== 'street_address' && locationType !== 'intersection') {
+    const matched = matchKnownLandmark(input);
+    if (matched) {
+      const [landmark, data] = matched;
+      const landmarkType = detectLocationType(landmark);
       console.log(`[Geocoder] Matched known landmark: ${landmark}`);
       return {
         success: true,
@@ -592,7 +634,7 @@ export async function geocodeNYCLocation(input: string): Promise<GeocoderResult>
           longitude: data.lng,
           borough: data.borough,
           isStandardAddress: false,
-          locationType: detectLocationType(landmark),
+          locationType: landmarkType === 'unknown' ? 'landmark' : landmarkType,
           confidence: 0.95,
           context: `Known landmark: ${landmark}`,
         },
@@ -693,163 +735,6 @@ function fallbackGeocode(
     },
     error: geoSearchResult.error || 'Could not geocode this location',
   };
-}
-
-/**
- * Map bounds configuration for NYC 311's map interface
- * These values are estimated and may need calibration
- */
-export interface MapBounds {
-  north: number;
-  south: number;
-  east: number;
-  west: number;
-}
-
-export interface MapSize {
-  width: number;
-  height: number;
-}
-
-/**
- * Default NYC map bounds (covers all 5 boroughs)
- * These are approximate and may need adjustment based on the actual 311 map
- */
-export const NYC_DEFAULT_BOUNDS: MapBounds = {
-  north: 40.92,   // North of Bronx
-  south: 40.50,   // South of Staten Island
-  east: -73.70,   // East Queens
-  west: -74.26,   // West Staten Island/NJ border
-};
-
-/**
- * Tighter bounds for Manhattan-focused views
- */
-export const MANHATTAN_BOUNDS: MapBounds = {
-  north: 40.88,   // Inwood
-  south: 40.70,   // Battery Park
-  east: -73.91,   // East River
-  west: -74.02,   // Hudson River
-};
-
-/**
- * Web Mercator projection conversion
- * Converts latitude to Y coordinate in Web Mercator (EPSG:3857)
- */
-function latToMercatorY(lat: number): number {
-  const latRad = (lat * Math.PI) / 180;
-  return Math.log(Math.tan(Math.PI / 4 + latRad / 2));
-}
-
-/**
- * Converts lat/lng to pixel coordinates on a map using Web Mercator projection
- *
- * @param lat - Latitude
- * @param lng - Longitude
- * @param mapBounds - The visible bounds of the map
- * @param mapSize - The pixel dimensions of the map container
- * @returns Pixel coordinates { x, y } relative to the map container
- */
-export function coordsToMapPixels(
-  lat: number,
-  lng: number,
-  mapBounds: MapBounds,
-  mapSize: MapSize
-): { x: number; y: number } {
-  // Convert bounds to Mercator Y values
-  const northY = latToMercatorY(mapBounds.north);
-  const southY = latToMercatorY(mapBounds.south);
-  const pointY = latToMercatorY(lat);
-
-  // Calculate X (longitude is linear)
-  const x = ((lng - mapBounds.west) / (mapBounds.east - mapBounds.west)) * mapSize.width;
-
-  // Calculate Y (using Mercator projection for latitude)
-  const y = ((northY - pointY) / (northY - southY)) * mapSize.height;
-
-  return {
-    x: Math.round(Math.max(0, Math.min(mapSize.width, x))),
-    y: Math.round(Math.max(0, Math.min(mapSize.height, y))),
-  };
-}
-
-/**
- * Estimates map bounds from the current view
- * This tries to detect the bounds from the map's data attributes or URL
- */
-export function estimateMapBoundsFromZoom(
-  centerLat: number,
-  centerLng: number,
-  zoomLevel: number,
-  mapSize: MapSize
-): MapBounds {
-  // Approximate degrees per pixel at different zoom levels
-  // Zoom 12 ≈ 0.00015 degrees/pixel, doubles with each zoom out
-  const degreesPerPixelBase = 0.00015;
-  const degreesPerPixel = degreesPerPixelBase * Math.pow(2, 14 - zoomLevel);
-
-  const latSpan = degreesPerPixel * mapSize.height;
-  const lngSpan = degreesPerPixel * mapSize.width;
-
-  return {
-    north: centerLat + latSpan / 2,
-    south: centerLat - latSpan / 2,
-    east: centerLng + lngSpan / 2,
-    west: centerLng - lngSpan / 2,
-  };
-}
-
-/**
- * Calculates the optimal click position for a location on the NYC 311 map
- *
- * @param targetLat - Target latitude
- * @param targetLng - Target longitude
- * @param mapCenterLat - Current map center latitude (if known)
- * @param mapCenterLng - Current map center longitude (if known)
- * @param mapSize - Map container dimensions
- * @param zoomLevel - Estimated zoom level (default 14 for street-level)
- * @returns Pixel coordinates to click, or null if target is outside visible area
- */
-export function calculateMapClickPosition(
-  targetLat: number,
-  targetLng: number,
-  mapCenterLat: number | null,
-  mapCenterLng: number | null,
-  mapSize: MapSize,
-  zoomLevel: number = 14
-): { x: number; y: number; confidence: number } | null {
-  // If we don't know the map center, assume it's centered on the target
-  // (which happens after a successful search)
-  const centerLat = mapCenterLat ?? targetLat;
-  const centerLng = mapCenterLng ?? targetLng;
-
-  // Estimate bounds based on zoom level
-  const bounds = estimateMapBoundsFromZoom(centerLat, centerLng, zoomLevel, mapSize);
-
-  // Check if target is within bounds
-  if (
-    targetLat < bounds.south ||
-    targetLat > bounds.north ||
-    targetLng < bounds.west ||
-    targetLng > bounds.east
-  ) {
-    console.log('[MapCalc] Target outside visible bounds');
-    return null;
-  }
-
-  // Calculate pixel position
-  const pixels = coordsToMapPixels(targetLat, targetLng, bounds, mapSize);
-
-  // Calculate confidence based on how close to center
-  const distFromCenter = Math.sqrt(
-    Math.pow((pixels.x - mapSize.width / 2) / mapSize.width, 2) +
-    Math.pow((pixels.y - mapSize.height / 2) / mapSize.height, 2)
-  );
-  const confidence = Math.max(0.3, 1 - distFromCenter);
-
-  console.log(`[MapCalc] Target: (${targetLat}, ${targetLng}) → Pixel: (${pixels.x}, ${pixels.y}), confidence: ${confidence.toFixed(2)}`);
-
-  return { ...pixels, confidence };
 }
 
 /**
@@ -1088,32 +973,3 @@ export async function queryNYCAutocomplete(partialQuery: string): Promise<Geocod
     };
   }
 }
-
-/**
- * Suggests nearby standard addresses for a non-standard location
- * Useful when the exact location can't be geocoded
- */
-export function suggestNearbyAddresses(location: NYCLocation): string[] {
-  const suggestions: string[] = [];
-
-  if (location.crossStreets) {
-    // For intersections, suggest addresses on each street
-    const { street1, street2 } = location.crossStreets;
-
-    // Extract street number if present
-    const numMatch = street1.match(/(\d+)/);
-    if (numMatch) {
-      suggestions.push(`${numMatch[1]} ${street2}, New York, NY`);
-    }
-
-    suggestions.push(`1 ${street2}, New York, NY`);
-    suggestions.push(`1 ${street1}, New York, NY`);
-  }
-
-  if (location.nearbyAddress) {
-    suggestions.push(location.nearbyAddress);
-  }
-
-  return suggestions;
-}
-
