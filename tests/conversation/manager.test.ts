@@ -8,7 +8,7 @@ import { setupTestDb, cleanTestDb, teardownTestDb } from '../helpers/db-setup.js
 import { ConversationManager, parseJsonResponse } from '../../src/conversation/manager.js';
 import { promptLabel } from '../../src/conversation/prompt-label.js';
 import { getTemplate } from '../../src/complaints/templates/index.js';
-import { listComplaints } from '../../src/storage/complaints.js';
+import { createComplaint, getComplaint, listComplaints, updateComplaint } from '../../src/storage/complaints.js';
 import {
   mockGenerate,
   CLASSIFY_SNOW_ICE,
@@ -245,6 +245,119 @@ describe('ConversationManager', () => {
       assert.equal(mgrBool.getState().gatheredFields.isCorner, false);
     } finally {
       snowTemplate.requiredFields.pop();
+    }
+  });
+
+  it('passes template complaintTypes, rejects mismatched types within 120m, and links matching types', async () => {
+    const originalFetch = globalThis.fetch;
+    const urls: URL[] = [];
+    const responses: unknown[][] = [
+      // Mismatched type only ~10m away must NOT auto-link
+      [{
+        unique_key: '7001',
+        created_date: '2026-03-01T12:30:00',
+        complaint_type: 'Noise - Residential',
+        status: 'Open',
+        latitude: '40.75805',
+        longitude: '-73.9855',
+      }],
+      // Case-insensitive matching type ~15m away MUST auto-link
+      [{
+        unique_key: '7002',
+        created_date: '2026-03-01T12:45:00',
+        complaint_type: 'street condition',
+        status: 'In Progress',
+        latitude: '40.7581',
+        longitude: '-73.9855',
+      }],
+    ];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      urls.push(new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url));
+      return new Response(JSON.stringify(responses.shift() ?? []), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const c = createComplaint('pothole', { location: '100 Main St', surface: 'Street/roadway' });
+      updateComplaint(c.id!, {
+        status: 'submitted',
+        latitude: 40.758,
+        longitude: -73.9855,
+        borough: 'MANHATTAN',
+        submittedAt: new Date('2026-03-01T12:00:00.000Z'),
+      });
+
+      const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+      const firstOut = await mgr.trackComplaints();
+      assert.equal(urls.length, 1);
+      const where = urls[0].searchParams.get('$where') ?? '';
+      assert.ok(where.includes("complaint_type in ('Street Condition', 'Pothole')"), `got: ${where}`);
+      assert.ok(where.includes('latitude between'), `expected bbox in: ${where}`);
+      assert.ok(firstOut.includes('no confident match'), `got: ${firstOut}`);
+      assert.equal(getComplaint(c.id!)!.nycUniqueKey, null);
+
+      const secondOut = await mgr.trackComplaints();
+      assert.ok(secondOut.includes('In Progress'), `got: ${secondOut}`);
+      assert.equal(getComplaint(c.id!)!.nycUniqueKey, '7002');
+      assert.equal(getComplaint(c.id!)!.nycStatus, 'In Progress');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('unlinkComplaint validates IDs and resets a linked complaint so track searches again', async () => {
+    const originalFetch = globalThis.fetch;
+    const urls: URL[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      urls.push(new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url));
+      return new Response(JSON.stringify([{
+        unique_key: '8002',
+        created_date: '2026-03-01T13:00:00',
+        complaint_type: 'HEAT/HOT WATER',
+        status: 'Open',
+        latitude: '40.75805',
+        longitude: '-73.9855',
+      }]), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+      assert.ok(mgr.unlinkComplaint(999).includes('not found'));
+
+      const c = createComplaint('heat-hot-water', {
+        buildingAddress: '100 Main St',
+        apartmentNumber: '2A',
+        issueType: 'Heat',
+        scope: 'My apartment only',
+      });
+      updateComplaint(c.id!, {
+        status: 'submitted',
+        latitude: 40.758,
+        longitude: -73.9855,
+        borough: 'MANHATTAN',
+        submittedAt: new Date('2026-03-01T12:00:00.000Z'),
+      });
+      assert.ok(mgr.unlinkComplaint(c.id!).includes('not linked'));
+
+      updateComplaint(c.id!, {
+        nycUniqueKey: '8001',
+        nycStatus: 'Closed',
+        nycCheckedAt: new Date('2026-03-01T12:30:00.000Z'),
+      });
+      const unlinkMsg = mgr.unlinkComplaint(c.id!);
+      assert.ok(unlinkMsg.includes('Unlinked') && unlinkMsg.includes('8001'));
+      const afterUnlink = getComplaint(c.id!)!;
+      assert.equal(afterUnlink.nycUniqueKey, null);
+      assert.equal(afterUnlink.nycStatus, null);
+      assert.equal(afterUnlink.nycCheckedAt, null);
+
+      await mgr.trackComplaints();
+      assert.equal(urls.length, 1);
+      const where = urls[0].searchParams.get('$where') ?? '';
+      assert.ok(!where.includes("unique_key='8001'"), `expected fresh search, got: ${where}`);
+      assert.ok(where.includes("complaint_type in ('HEAT/HOT WATER')"), `got: ${where}`);
+      assert.equal(getComplaint(c.id!)!.nycUniqueKey, '8002');
+    } finally {
+      globalThis.fetch = originalFetch;
     }
   });
 

@@ -28,4 +28,5 @@ export const noiseResidentialTemplate: ComplaintTemplate = {
     },
   ],
   portalCategory: 'Residential Noise',
+  openDataComplaintTypes: ['Noise - Residential'],
 };

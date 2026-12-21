@@ -64,9 +64,9 @@ export function updateComplaint(
     latitude: number;
     longitude: number;
     borough: string;
-    nycUniqueKey: string;
-    nycStatus: string;
-    nycCheckedAt: Date;
+    nycUniqueKey: string | null;
+    nycStatus: string | null;
+    nycCheckedAt: Date | null;
   }>
 ): ComplaintData | null {
   const sets: string[] = [];
@@ -110,7 +110,7 @@ export function updateComplaint(
   }
   if (updates.nycCheckedAt !== undefined) {
     sets.push('nyc_checked_at = ?');
-    values.push(updates.nycCheckedAt.toISOString());
+    values.push(updates.nycCheckedAt ? updates.nycCheckedAt.toISOString() : null);
   }
 
   if (sets.length === 0) return getComplaint(id);

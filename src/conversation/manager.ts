@@ -10,7 +10,7 @@ import {
   buildExtractionPrompt,
   buildConfirmationSummary,
 } from './prompts.js';
-import { createComplaint, updateComplaint, listComplaints } from '../storage/complaints.js';
+import { createComplaint, getComplaint, updateComplaint, listComplaints } from '../storage/complaints.js';
 import { prepareHandoff, openInBrowser, formatHandoff, extractLocationValue } from '../submission/assisted.js';
 import { findCandidates, getStatusByUniqueKey, type TrackedSR } from '../tracking/nyc-opendata.js';
 import { extractCrossStreets } from '../geo/nyc-geocoder.js';
@@ -26,6 +26,13 @@ function parseServiceRequestNumber(text: string): string | null {
 const MODEL_NAME = 'gemini-3.1-pro-preview';
 
 export type GenerateFn = (prompt: string) => Promise<string>;
+
+/** Check whether a candidate's complaintType matches the template's Open Data types (case-insensitive). */
+function matchesComplaintType(candidateType: string, allowedTypes?: string[]): boolean {
+  if (!allowedTypes || allowedTypes.length === 0) return true;
+  const normalized = candidateType.trim().toLowerCase();
+  return allowedTypes.some((t) => t.trim().toLowerCase() === normalized);
+}
 
 /** Check whether an extracted or stored field value is non-blank (accepting booleans including false). */
 function isValidFieldValue(value: unknown): value is string | boolean {
@@ -383,6 +390,7 @@ export class ConversationManager {
             latitude: c.latitude,
             longitude: c.longitude,
             borough: c.borough ?? undefined,
+            complaintTypes: template.openDataComplaintTypes,
             filedAfter,
             windowDays: 3,
             limit: 3,
@@ -396,6 +404,7 @@ export class ConversationManager {
             candidates = await findCandidates({
               crossStreets,
               borough: c.borough ?? undefined,
+              complaintTypes: template.openDataComplaintTypes,
               filedAfter,
               windowDays: 3,
               limit: 5,
@@ -409,11 +418,14 @@ export class ConversationManager {
         }
 
         const best = candidates[0];
+        const typeMatches =
+          best !== undefined && matchesComplaintType(best.complaintType, template.openDataComplaintTypes);
         // Geo: confident within 120m. Cross-street: confident only if a single hit.
         const confident =
-          mode === 'geo'
+          typeMatches &&
+          (mode === 'geo'
             ? best?.distanceMeters !== undefined && best.distanceMeters <= 120
-            : candidates.length === 1;
+            : candidates.length === 1);
 
         if (best && confident) {
           updateComplaint(c.id!, {
@@ -439,6 +451,28 @@ export class ConversationManager {
       }
     }
     return lines.join('\n');
+  }
+
+  /** Clear the saved NYC Open Data link on a complaint so the next `track` searches again. */
+  unlinkComplaint(id: number): string {
+    if (!Number.isInteger(id) || id <= 0) {
+      return 'Please provide a valid complaint ID (e.g. "unlink 1").';
+    }
+    const complaint = getComplaint(id);
+    if (!complaint) {
+      return `Complaint #${id} not found. Type "history" to see your complaints.`;
+    }
+    if (!complaint.nycUniqueKey) {
+      return `Complaint #${id} is not linked to an NYC Open Data record.`;
+    }
+    const previousKey = complaint.nycUniqueKey;
+    updateComplaint(id, {
+      nycUniqueKey: null,
+      nycStatus: null,
+      nycCheckedAt: null,
+    });
+    const template = getTemplate(complaint.type);
+    return `Unlinked #${id} ${template.displayName} (was key ${previousKey}). Run "track" to search for a new match.`;
   }
 
   reset(): void {
