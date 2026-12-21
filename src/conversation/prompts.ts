@@ -159,7 +159,7 @@ export function buildConfirmationSummary(
 
   lines.push(`${'='.repeat(50)}`);
   lines.push('');
-  lines.push('Type "submit" to file this complaint, or "edit" to make changes.');
+  lines.push('Type "yes" to file this complaint, "edit" to make changes, or "cancel" to drop it.');
 
   return lines.join('\n');
 }
