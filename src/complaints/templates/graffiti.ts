@@ -28,4 +28,5 @@ export const graffitiTemplate: ComplaintTemplate = {
     },
   ],
   portalCategory: 'Graffiti',
+  openDataComplaintTypes: ['Graffiti'],
 };

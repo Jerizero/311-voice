@@ -5,6 +5,7 @@ export const blockedSidewalkTemplate: ComplaintTemplate = {
   displayName: 'Blocked Sidewalk',
   description: 'Report a sidewalk, crosswalk entrance, or pedestrian space that is blocked by an object (like a garbage can) preventing easy navigation.',
   portalCategory: 'Sidewalk Condition',
+  openDataComplaintTypes: ['Sidewalk Condition', 'Obstruction'],
   requiredFields: [
     {
       name: 'address',
