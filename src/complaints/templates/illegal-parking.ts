@@ -43,4 +43,5 @@ export const illegalParkingTemplate: ComplaintTemplate = {
     },
   ],
   portalCategory: 'Illegal Parking',
+  openDataComplaintTypes: ['Illegal Parking', 'Blocked Driveway'],
 };

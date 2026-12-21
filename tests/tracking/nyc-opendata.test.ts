@@ -6,6 +6,7 @@ import {
   getStatusByUniqueKey,
   toFloatingTimestamp,
 } from '../../src/tracking/nyc-opendata.js';
+import { getAllTemplates } from '../../src/complaints/templates/index.js';
 
 const originalFetch = globalThis.fetch;
 
@@ -190,6 +191,57 @@ describe('findCandidates', () => {
       calls[0].searchParams.get('$where'),
       "created_date between '2026-07-14T11:00:00' and '2026-07-18T11:00:00'"
     );
+  });
+
+  it('emits spatial bounding-box and escaped complaint_type clauses when provided and omits them when absent', async () => {
+    const { calls } = stubFetch([]);
+
+    // Coordinate + complaintTypes query (default 500m radius + single-quote escaping)
+    await findCandidates({
+      latitude: 40.758,
+      longitude: -73.9855,
+      borough: 'MANHATTAN',
+      complaintTypes: ['HEAT/HOT WATER', "O'Brien's Test"],
+      filedAfter,
+    });
+    // Custom radiusMeters
+    await findCandidates({
+      latitude: 40.758,
+      longitude: -73.9855,
+      radiusMeters: 1000,
+      complaintTypes: [],
+      filedAfter,
+    });
+    // No coordinates and no complaintTypes
+    await findCandidates({
+      borough: 'BROOKLYN',
+      filedAfter,
+    });
+
+    assert.equal(calls.length, 3);
+    const w0 = calls[0].searchParams.get('$where') ?? '';
+    assert.match(w0, /latitude between 40\.753508 and 40\.762492 and longitude between -73\.991430 and -73\.979570/);
+    assert.ok(w0.includes("complaint_type in ('HEAT/HOT WATER', 'O''Brien''s Test')"), `got: ${w0}`);
+
+    const w1 = calls[1].searchParams.get('$where') ?? '';
+    assert.match(w1, /latitude between 40\.749017 and 40\.766983 and longitude between -73\.997359 and -73\.973641/);
+    assert.ok(!w1.includes('complaint_type in'), `expected no complaint_type clause for empty array, got: ${w1}`);
+
+    const w2 = calls[2].searchParams.get('$where') ?? '';
+    assert.ok(!w2.includes('latitude between'), `expected no bbox when coords omitted, got: ${w2}`);
+    assert.ok(!w2.includes('complaint_type in'), `expected no complaint_type when omitted, got: ${w2}`);
+  });
+
+  it('all 10 complaint templates declare non-empty openDataComplaintTypes arrays', () => {
+    const templates = getAllTemplates();
+    assert.equal(templates.length, 10);
+    for (const template of templates) {
+      assert.ok(
+        Array.isArray(template.openDataComplaintTypes) && template.openDataComplaintTypes.length > 0,
+        `expected non-empty openDataComplaintTypes on ${template.type}`
+      );
+      assert.ok(template.openDataComplaintTypes.every((t) => typeof t === 'string' && t.trim().length > 0));
+    }
   });
 });
 

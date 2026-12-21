@@ -76,6 +76,10 @@ export interface FindCandidatesOptions {
   windowDays?: number;
   /** IANA timezone for Socrata floating timestamps (default 'UTC'). */
   timeZone?: string;
+  /** Optional NYC Open Data complaint_type values to filter by. */
+  complaintTypes?: string[];
+  /** Bounding-box half-width in meters for coordinate queries (default 500). */
+  radiusMeters?: number;
   limit?: number;
 }
 
@@ -140,6 +144,27 @@ export function toFloatingTimestamp(d: Date, timeZone: string = NYC_TIME_ZONE): 
     formatter.formatToParts(d).map((p) => [p.type, p.value])
   );
   return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`;
+}
+
+const DEFAULT_RADIUS_METERS = 500;
+const METERS_PER_DEGREE_LAT = 111320;
+
+function boundingBoxWhere(latitude: number, longitude: number, radiusMeters: number): string | null {
+  if (
+    !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+    latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 ||
+    !Number.isFinite(radiusMeters) || radiusMeters <= 0
+  ) {
+    return null;
+  }
+  const latDelta = radiusMeters / METERS_PER_DEGREE_LAT;
+  const cosLat = Math.max(Math.cos((latitude * Math.PI) / 180), 0.01);
+  const lngDelta = radiusMeters / (METERS_PER_DEGREE_LAT * cosLat);
+  const minLat = Math.max(-90, latitude - latDelta).toFixed(6);
+  const maxLat = Math.min(90, latitude + latDelta).toFixed(6);
+  const minLng = Math.max(-180, longitude - lngDelta).toFixed(6);
+  const maxLng = Math.min(180, longitude + lngDelta).toFixed(6);
+  return `latitude between ${minLat} and ${maxLat} and longitude between ${minLng} and ${maxLng}`;
 }
 
 function haversineMeters(
@@ -246,6 +271,16 @@ export async function findCandidates(opts: FindCandidatesOptions): Promise<Track
         return [];
       }
       whereParts.push(`borough='${escapeSoqlString(canonical)}'`);
+    }
+  }
+  if (opts.latitude !== undefined && opts.longitude !== undefined) {
+    const bbox = boundingBoxWhere(opts.latitude, opts.longitude, opts.radiusMeters ?? DEFAULT_RADIUS_METERS);
+    if (bbox) whereParts.push(bbox);
+  }
+  if (opts.complaintTypes && opts.complaintTypes.length > 0) {
+    const types = [...new Set(opts.complaintTypes.map((t) => t.trim()).filter(Boolean))];
+    if (types.length > 0) {
+      whereParts.push(`complaint_type in (${types.map((t) => `'${escapeSoqlString(t)}'`).join(', ')})`);
     }
   }
   if (opts.crossStreets) {
