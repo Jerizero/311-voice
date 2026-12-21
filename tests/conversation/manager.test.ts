@@ -451,6 +451,48 @@ describe('ConversationManager', () => {
     }
   });
 
+  it('throws when constructed without generateFn and no API key is available', () => {
+    const prevGeminiKey = process.env.GEMINI_API_KEY;
+    const prevGoogleKey = process.env.GOOGLE_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GOOGLE_API_KEY;
+    try {
+      assert.throws(
+        () => new ConversationManager(undefined, false),
+        /GEMINI_API_KEY or GOOGLE_API_KEY environment variable required/,
+      );
+    } finally {
+      if (prevGeminiKey !== undefined) process.env.GEMINI_API_KEY = prevGeminiKey;
+      if (prevGoogleKey !== undefined) process.env.GOOGLE_API_KEY = prevGoogleKey;
+    }
+  });
+
+  it('constructs with an explicit API key without generateFn', () => {
+    const prevGeminiKey = process.env.GEMINI_API_KEY;
+    const prevGoogleKey = process.env.GOOGLE_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GOOGLE_API_KEY;
+    try {
+      const mgr = new ConversationManager('test-api-key', false);
+      assert.equal(mgr.getState().currentComplaint, null);
+    } finally {
+      if (prevGeminiKey !== undefined) process.env.GEMINI_API_KEY = prevGeminiKey;
+      if (prevGoogleKey !== undefined) process.env.GOOGLE_API_KEY = prevGoogleKey;
+    }
+  });
+
+  it('falls back gracefully when the model returns an empty string', async () => {
+    const classifyGen = mockGenerate(['']);
+    const classifyMgr = new ConversationManager(undefined, false, classifyGen);
+    const classifyResponse = await classifyMgr.processMessage('ice on sidewalk');
+    assert.ok(classifyResponse.includes("couldn't understand"));
+
+    const followUpGen = mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL, '']);
+    const followUpMgr = new ConversationManager(undefined, false, followUpGen);
+    const followUpResponse = await followUpMgr.processMessage('Snow at 456 Broadway');
+    assert.equal(followUpResponse, 'Could you provide more details?');
+  });
+
   it('passes template complaintTypes, rejects mismatched types within 120m, and links matching types', async () => {
     const originalFetch = globalThis.fetch;
     const urls: URL[] = [];
@@ -563,5 +605,4 @@ describe('ConversationManager', () => {
       globalThis.fetch = originalFetch;
     }
   });
-
 });
