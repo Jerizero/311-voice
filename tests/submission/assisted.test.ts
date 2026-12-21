@@ -1,35 +1,32 @@
-import { describe, it } from 'node:test';
+import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 process.env.GEO_OFFLINE = '1';
 import {
-  prepareHandoff,
   validatePortalUrl,
   getBrowserOpenCommand,
   openInBrowser,
   formatHandoff,
+  prepareHandoff,
   type HandoffPacket,
 } from '../../src/submission/assisted.js';
 import { PORTAL_URLS } from '../../src/submission/selectors.js';
 import type { ComplaintType } from '../../src/complaints/types.js';
 
 describe('prepareHandoff defense-in-depth', () => {
-  it('skips non-primitive field values and rejects invalid complaint types', async () => {
+  it('skips non-primitive/non-finite values, stringifies finite numbers, and rejects invalid types', async () => {
     const packet = await prepareHandoff('snow-ice', { address: '123 Main St', locationType: { bad: 'object' } as unknown as string, extendedArea: ['an', 'array'] as unknown as string });
     assert.equal(packet.locationInput, '123 Main St');
     assert.ok(!packet.description.includes('[object Object]') && !packet.description.includes('an,array'));
     assert.deepEqual(packet.fields, [{ label: 'Address or intersection', value: '123 Main St' }]);
-
     const badLoc = await prepareHandoff('snow-ice', { address: { street: '123' } as unknown as string, locationType: 'Sidewalk' });
     assert.equal(badLoc.locationInput, null);
     assert.ok(!badLoc.description.includes('[object Object]'));
     await assert.rejects(() => prepareHandoff('constructor' as ComplaintType, { address: '123 Main St' }), /Unknown complaint type/);
-  });
-  it('stringifies finite numeric field values and skips non-finite numbers', async () => {
-    const packet = await prepareHandoff('heat-hot-water', { apartmentNumber: 4 as unknown as string, contactPhone: Infinity as unknown as string });
-    assert.ok(packet.description.includes('Apartment number: 4') && !packet.description.includes('Infinity'));
-    assert.deepEqual(packet.fields, [{ label: 'Apartment number', value: '4' }]);
+    const numPkt = await prepareHandoff('heat-hot-water', { apartmentNumber: 4 as unknown as string, contactPhone: Infinity as unknown as string });
+    assert.ok(numPkt.description.includes('Apartment number: 4') && !numPkt.description.includes('Infinity'));
+    assert.deepEqual(numPkt.fields, [{ label: 'Apartment number', value: '4' }]);
   });
 });
 
@@ -235,5 +232,48 @@ describe('formatHandoff', () => {
     const output = formatHandoff(packet, true);
     assert.ok(output.includes('1. I opened the NYC 311 form in your browser.'));
     assert.ok(!output.includes(packet.portalUrl));
+  });
+});
+
+describe('prepareHandoff', () => {
+  const originalGeoOffline = process.env.GEO_OFFLINE;
+  afterEach(() => {
+    if (originalGeoOffline === undefined) delete process.env.GEO_OFFLINE;
+    else process.env.GEO_OFFLINE = originalGeoOffline;
+  });
+
+  it('sets needsManualPin: false and omits bridge notes for standard NYC street addresses', async () => {
+    process.env.GEO_OFFLINE = '1';
+    const addresses = [
+      '123 Broadway, SoHo',
+      '200 Central Park South',
+      '2 Columbus Circle',
+      '31-10 Steinway St, Astoria',
+      '100 Park Ave',
+      '50 Bridge St, Brooklyn',
+      '41-15 44th St',
+      '37-12 90th St, Queens',
+      '100 West 42nd St',
+    ];
+    for (const address of addresses) {
+      const handoff = await prepareHandoff('snow-ice', { address });
+      assert.equal(handoff.needsManualPin, false, address);
+      assert.ok(!handoff.description.includes('pedestrian bridge'), address);
+      assert.ok(!handoff.description.includes('non-standard location'), address);
+    }
+  });
+
+  it('keeps needsManualPin: true and bridge note for non-traditional landmarks and bridges', async () => {
+    process.env.GEO_OFFLINE = '1';
+    const bridge = await prepareHandoff('snow-ice', { address: 'Brooklyn Bridge' });
+    assert.equal(bridge.needsManualPin, true);
+    assert.ok(bridge.description.includes('pedestrian bridge/walkway'));
+
+    for (const place of ['Central Park', 'Times Square', '135th and Broadway']) {
+      const handoff = await prepareHandoff('snow-ice', { address: place });
+      assert.equal(handoff.needsManualPin, true, place);
+      assert.ok(handoff.description.includes('non-standard location'), place);
+      assert.ok(!handoff.description.includes('pedestrian bridge'), place);
+    }
   });
 });

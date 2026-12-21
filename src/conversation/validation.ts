@@ -4,9 +4,7 @@ import { getTemplate, isValidComplaintType } from '../complaints/templates/index
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 export type FieldValue = string | boolean | null;
 export type ValidatedClassification =
-  | { kind: 'history'; query: string }
-  | { kind: 'cancel' }
-  | { kind: 'clarification'; clarificationQuestion: string }
+  | { kind: 'history'; query: string } | { kind: 'cancel' } | { kind: 'clarification'; clarificationQuestion: string }
   | { kind: 'complaint'; complaintType: ComplaintType; confidence: number; extractedFields: Record<string, string | boolean> }
   | { kind: 'unclassified' };
 
@@ -45,7 +43,6 @@ export function sanitizeExtractedFields(template: ComplaintTemplate, raw: unknow
   }
   return clean;
 }
-
 export function mergeValidatedFields(existing: Record<string, FieldValue>, template: ComplaintTemplate, rawExtracted: unknown, allowClear = true): Record<string, FieldValue> {
   const fieldMap = buildFieldMap(template);
   const next: Record<string, FieldValue> = {};
@@ -58,14 +55,13 @@ export function mergeValidatedFields(existing: Record<string, FieldValue>, templ
     for (const key of Object.keys(rawExtracted)) {
       if (DANGEROUS_KEYS.has(key) || !fieldMap.has(key)) continue;
       const val = rawExtracted[key];
-      if (val === null || (typeof val === 'string' && !val.trim())) { if (allowClear) delete next[key]; continue; }
+      if (val === null || (typeof val === 'string' && !val.trim())) { if (allowClear && !fieldMap.get(key)!.required) delete next[key]; continue; }
       const sanitized = sanitizeFieldValue(fieldMap.get(key)!, val);
       if (sanitized !== undefined) next[key] = sanitized;
     }
   }
   return next;
 }
-
 export function validateClassificationResponse(raw: unknown): ValidatedClassification | null {
   if (!isPlainObject(raw)) return null;
   if (raw.intent === 'history') return { kind: 'history', query: typeof raw.query === 'string' ? raw.query.trim() : '' };
@@ -79,7 +75,6 @@ export function validateClassificationResponse(raw: unknown): ValidatedClassific
   }
   return { kind: 'unclassified' };
 }
-
 export function validateStorageFields(fields: unknown): Record<string, FieldValue> {
   if (!isPlainObject(fields)) throw new Error('Complaint fields must be a plain object');
   const clean: Record<string, FieldValue> = {};

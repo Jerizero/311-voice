@@ -47,4 +47,5 @@ export const heatHotWaterTemplate: ComplaintTemplate = {
     },
   ],
   portalCategory: 'Heat or Hot Water',
+  openDataComplaintTypes: ['HEAT/HOT WATER'],
 };
