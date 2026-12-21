@@ -28,4 +28,5 @@ export const potholeTemplate: ComplaintTemplate = {
     },
   ],
   portalCategory: 'Street Condition',
+  openDataComplaintTypes: ['Street Condition', 'Pothole'],
 };
