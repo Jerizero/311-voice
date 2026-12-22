@@ -1,6 +1,11 @@
 import { describe, it, before, afterEach, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { setupTestDb, cleanTestDb, teardownTestDb } from '../helpers/db-setup.js';
+import { getDb, initDb } from '../../src/storage/db.js';
 import {
   createComplaint,
   getComplaint,
@@ -61,5 +66,65 @@ describe('complaints storage', () => {
     assert.equal(cleared.nycUniqueKey, null);
     assert.equal(cleared.nycStatus, null);
     assert.equal(cleared.nycCheckedAt, null);
+  });
+
+  it('persists nycRejectedKeys, deduplicates entries, and handles malformed values defensively', () => {
+    const c = createComplaint('pothole', { location: '5th Ave', surface: 'Street/roadway' });
+    assert.deepEqual(c.nycRejectedKeys, []);
+
+    const updated = updateComplaint(c.id!, {
+      nycRejectedKeys: ['8001', ' 8002 ', '8001', ''],
+    });
+    assert.deepEqual(updated?.nycRejectedKeys, ['8001', '8002']);
+
+    for (const [raw, expected] of [
+      ['not-valid-json', []],
+      ['{"unexpected": true}', []],
+      ['[123, null, "8003", "8003", "  "]', ['8003']],
+      ['', []],
+    ] as const) {
+      getDb().prepare('UPDATE complaints SET nyc_rejected_keys = ? WHERE id = ?').run(raw, c.id!);
+      assert.deepEqual(getComplaint(c.id!)?.nycRejectedKeys, expected);
+    }
+  });
+
+  it('upgrades pre-existing databases without nyc_rejected_keys cleanly on open', () => {
+    const dir = mkdtempSync(join(tmpdir(), '311-voice-rejected-keys-test-'));
+    const legacyDbPath = join(dir, 'legacy.db');
+    try {
+      const legacy = new Database(legacyDbPath);
+      legacy.exec(`
+        CREATE TABLE complaints (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          type TEXT NOT NULL,
+          status TEXT DEFAULT 'draft',
+          fields TEXT NOT NULL,
+          confirmation_number TEXT,
+          created_at TEXT DEFAULT (datetime('now')),
+          submitted_at TEXT,
+          latitude REAL,
+          longitude REAL,
+          borough TEXT,
+          nyc_unique_key TEXT,
+          nyc_status TEXT,
+          nyc_checked_at TEXT
+        );
+        INSERT INTO complaints (type, status, fields, nyc_unique_key)
+        VALUES ('pothole', 'submitted', '{"location":"5th Ave"}', '5551');
+      `);
+      legacy.close();
+
+      initDb(legacyDbPath);
+      const migrated = getComplaint(1);
+      assert.ok(migrated);
+      assert.equal(migrated.nycUniqueKey, '5551');
+      assert.deepEqual(migrated.nycRejectedKeys, []);
+
+      const updated = updateComplaint(1, { nycUniqueKey: null, nycRejectedKeys: ['5551'] });
+      assert.deepEqual(updated?.nycRejectedKeys, ['5551']);
+    } finally {
+      setupTestDb();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

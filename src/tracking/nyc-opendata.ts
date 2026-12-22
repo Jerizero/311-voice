@@ -74,6 +74,8 @@ export interface FindCandidatesOptions {
   complaintTypes?: string[];
   /** Bounding-box half-width in meters for coordinate queries (default 500). */
   radiusMeters?: number;
+  /** NYC Open Data unique_key values to omit client-side before applying limit. */
+  excludeUniqueKeys?: string[];
   limit?: number;
 }
 
@@ -263,6 +265,13 @@ export async function findCandidates(opts: FindCandidatesOptions): Promise<Track
   });
 
   let candidates = rows.map(rowToTrackedSR);
+
+  if (opts.excludeUniqueKeys && opts.excludeUniqueKeys.length > 0) {
+    const excluded = new Set(opts.excludeUniqueKeys.map((k) => k.trim()).filter(Boolean));
+    if (excluded.size > 0) {
+      candidates = candidates.filter((c) => !excluded.has(c.uniqueKey.trim()));
+    }
+  }
 
   if (opts.latitude !== undefined && opts.longitude !== undefined) {
     const lat = opts.latitude;
