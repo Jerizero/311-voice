@@ -50,6 +50,8 @@ export interface ComplaintData {
   /** Last-known status from NYC Open Data. */
   nycStatus?: string | null;
   nycCheckedAt?: Date | null;
+  /** NYC Open Data unique_key values previously unlinked by the user. */
+  nycRejectedKeys?: string[];
 }
 
 export interface ConversationMessage {

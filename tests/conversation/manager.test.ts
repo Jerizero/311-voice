@@ -850,4 +850,162 @@ describe('ConversationManager', () => {
     }
   });
 
+  it('persists rejected keys across single and repeated unlinks and never re-links them on track', async () => {
+    const originalFetch = globalThis.fetch;
+    const sameCandidates = [
+      {
+        unique_key: '9001',
+        created_date: '2026-03-01T12:15:00',
+        complaint_type: 'HEAT/HOT WATER',
+        status: 'Closed',
+        latitude: '40.75802',
+        longitude: '-73.9855',
+      },
+      {
+        unique_key: '9002',
+        created_date: '2026-03-01T12:30:00',
+        complaint_type: 'HEAT/HOT WATER',
+        status: 'Open',
+        latitude: '40.75808',
+        longitude: '-73.9855',
+      },
+    ];
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify(sameCandidates), { status: 200 })) as typeof fetch;
+
+    try {
+      const c = createComplaint('heat-hot-water', {
+        buildingAddress: '100 Main St',
+        apartmentNumber: '2A',
+        issueType: 'Heat',
+        scope: 'My apartment only',
+      });
+      updateComplaint(c.id!, {
+        status: 'submitted',
+        latitude: 40.758,
+        longitude: -73.9855,
+        borough: 'MANHATTAN',
+        submittedAt: new Date('2026-03-01T12:00:00.000Z'),
+        nycUniqueKey: '9001',
+        nycStatus: 'Closed',
+        nycCheckedAt: new Date('2026-03-01T12:20:00.000Z'),
+      });
+
+      const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+
+      // First unlink: persists 9001 and uses plain-language confirmation
+      const firstUnlink = mgr.unlinkComplaint(c.id!);
+      assert.ok(firstUnlink.includes('Unlinked') && firstUnlink.includes('9001'));
+      assert.ok(firstUnlink.includes('skip'));
+      assert.ok(!firstUnlink.includes('was key'));
+      assert.deepEqual(getComplaint(c.id!)!.nycRejectedKeys, ['9001']);
+
+      // Track against the unchanged candidate set skips 9001 and links 9002
+      await mgr.trackComplaints();
+      assert.equal(getComplaint(c.id!)!.nycUniqueKey, '9002');
+      assert.deepEqual(getComplaint(c.id!)!.nycRejectedKeys, ['9001']);
+
+      // Second unlink: preserves both 9001 and 9002 without duplicates
+      mgr.unlinkComplaint(c.id!);
+      assert.deepEqual(getComplaint(c.id!)!.nycRejectedKeys, ['9001', '9002']);
+
+      // Track again skips both and reports skipped records with no re-link
+      const emptyTrackOut = await mgr.trackComplaints();
+      assert.equal(getComplaint(c.id!)!.nycUniqueKey, null);
+      assert.ok(emptyTrackOut.includes('no new match'), `got: ${emptyTrackOut}`);
+      assert.ok(emptyTrackOut.includes('2 previously unlinked records skipped'), `got: ${emptyTrackOut}`);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('skips rejected keys on cross-street track searches', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify([
+        {
+          unique_key: '9101',
+          created_date: '2026-03-01T12:15:00',
+          complaint_type: 'Traffic Signal Condition',
+          status: 'Closed',
+        },
+        {
+          unique_key: '9102',
+          created_date: '2026-03-01T12:45:00',
+          complaint_type: 'Traffic Signal Condition',
+          status: 'Open',
+        },
+      ]), { status: 200 })) as typeof fetch;
+
+    try {
+      const c = createComplaint('traffic-signal', {
+        intersection: 'Broadway & 42nd St',
+        issueType: 'Light out',
+      });
+      updateComplaint(c.id!, {
+        status: 'submitted',
+        borough: 'MANHATTAN',
+        submittedAt: new Date('2026-03-01T12:00:00.000Z'),
+        nycRejectedKeys: ['9101'],
+      });
+
+      const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+      await mgr.trackComplaints();
+      assert.equal(getComplaint(c.id!)!.nycUniqueKey, '9102');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('shows matched complaint type, address when present, created date, and unlink hint on linked track refreshes', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("9201")) {
+        return new Response(JSON.stringify([{
+          unique_key: '9201',
+          created_date: '2026-03-01T14:22:00.000',
+          complaint_type: 'HEAT/HOT WATER',
+          incident_address: '100 MAIN ST',
+          status: 'Open',
+          resolution_description: 'Inspector assigned',
+        }]), { status: 200 });
+      }
+      return new Response(JSON.stringify([{
+        unique_key: '9202',
+        created_date: '2026-03-02T09:00:00',
+        complaint_type: 'Noise - Residential',
+        status: 'In Progress',
+      }]), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const c1 = createComplaint('heat-hot-water', {
+        buildingAddress: '100 Main St',
+        apartmentNumber: '2A',
+        issueType: 'Heat',
+        scope: 'My apartment only',
+      });
+      updateComplaint(c1.id!, { status: 'submitted', nycUniqueKey: '9201' });
+
+      const c2 = createComplaint('noise-residential', {
+        address: '200 Broadway',
+        noiseType: 'Loud Music/Party',
+      });
+      updateComplaint(c2.id!, { status: 'submitted', nycUniqueKey: '9202' });
+
+      const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+      const out = await mgr.trackComplaints();
+
+      assert.ok(out.includes('Open - HEAT/HOT WATER, 100 MAIN ST, filed 2026-03-01'), `got: ${out}`);
+      assert.ok(out.includes('Inspector assigned'), `got: ${out}`);
+      assert.ok(out.includes(`wrong match? run "unlink ${c1.id}"`), `got: ${out}`);
+
+      assert.ok(out.includes('In Progress - Noise - Residential, filed 2026-03-02'), `got: ${out}`);
+      assert.ok(out.includes(`wrong match? run "unlink ${c2.id}"`), `got: ${out}`);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
 });
