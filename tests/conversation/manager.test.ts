@@ -850,4 +850,88 @@ describe('ConversationManager', () => {
     }
   });
 
+  const geoFeature = (id: string, label: string, borough: string, lng: number, lat: number) => ({
+    type: 'Feature', geometry: { type: 'Point', coordinates: [lng, lat] },
+    properties: { id, gid: id, source_id: id, name: label, layer: 'address', borough, confidence: 0.9, label },
+  });
+  async function withGeoFetch(handler: (url: string) => Promise<Response> | Response, run: () => Promise<void>) {
+    const prevOffline = process.env.GEO_OFFLINE;
+    const originalFetch = globalThis.fetch;
+    delete process.env.GEO_OFFLINE;
+    globalThis.fetch = (async (input: string | URL | Request) =>
+      handler(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url)) as typeof fetch;
+    try { await run(); } finally {
+      globalThis.fetch = originalFetch;
+      if (prevOffline === undefined) delete process.env.GEO_OFFLINE; else process.env.GEO_OFFLINE = prevOffline;
+    }
+  }
+
+  it('geocodes before confirmation, supports multi-borough selection, and reuses selection on yes', async () => {
+    let fetchCalls = 0;
+    await withGeoFetch(() => {
+      fetchCalls++;
+      return new Response(JSON.stringify({ features: [
+        geoFeature('1', '123 Broadway, Manhattan, NY', 'Manhattan', -74.011, 40.709),
+        geoFeature('2', '123 Broadway, Brooklyn, NY', 'Brooklyn', -73.963, 40.71),
+      ] }), { status: 200 });
+    }, async () => {
+      const gen = mockGenerate([JSON.stringify({ complaintType: 'snow-ice', confidence: 0.95, extractedFields: { address: '123 Broadway', locationType: 'Sidewalk' } })]);
+      const mgr = new ConversationManager(undefined, false, gen);
+      const summary = await mgr.processMessage('Ice on sidewalk at 123 Broadway');
+      assert.equal(fetchCalls, 1);
+      assert.ok(summary.includes('Verified address: 123 Broadway, Manhattan, NY') && summary.includes('2. 123 Broadway, Brooklyn, NY'));
+      assert.ok((await mgr.processMessage('9')).includes('between 1 and 2') && mgr.getState().awaitingConfirmation);
+      const switched = await mgr.processMessage('2');
+      assert.ok(switched.includes('Verified address: 123 Broadway, Brooklyn, NY') && switched.includes('Borough: Brooklyn'));
+      await mgr.processMessage('yes');
+      assert.equal(fetchCalls, 1);
+      const saved = getComplaint(mgr.getState().pendingComplaintId!)!;
+      assert.equal(saved.borough, 'Brooklyn');
+      assert.equal(saved.latitude, 40.71);
+      assert.equal(saved.longitude, -73.963);
+    });
+  });
+
+  it('warns on network failure and still allows filing with yes without re-querying', async () => {
+    let fetchCalls = 0;
+    await withGeoFetch(() => { fetchCalls++; throw new DOMException('timed out', 'TimeoutError'); }, async () => {
+      const mgr = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE]));
+      const summary = await mgr.processMessage('Ice on sidewalk at 123 Main Street');
+      assert.equal(fetchCalls, 1);
+      assert.ok(summary.includes('Warning: Could not verify "123 Main Street"') && summary.includes('track'));
+      const handoff = await mgr.processMessage('yes');
+      assert.equal(fetchCalls, 1);
+      assert.ok(handoff.toLowerCase().includes('ready to file'));
+    });
+  });
+
+  it('invalidates cached geocode on location edit and does not hijack numbers during edits', async () => {
+    const queries: string[] = [];
+    await withGeoFetch((url) => {
+      queries.push(url);
+      const features = url.includes('789')
+        ? [geoFeature('3', '789 Oak Ave, Queens, NY', 'Queens', -73.95, 40.68)]
+        : [geoFeature('1', '123 Broadway, Manhattan, NY', 'Manhattan', -74.011, 40.709), geoFeature('2', '123 Broadway, Brooklyn, NY', 'Brooklyn', -73.963, 40.71)];
+      return new Response(JSON.stringify({ features }), { status: 200 });
+    }, async () => {
+      const gen = mockGenerate([
+        JSON.stringify({ complaintType: 'snow-ice', confidence: 0.95, extractedFields: { address: '123 Broadway', locationType: 'Sidewalk' } }),
+        JSON.stringify({ extendedArea: '2 blocks' }),
+        JSON.stringify({ address: '789 Oak Ave' }),
+      ]);
+      const mgr = new ConversationManager(undefined, false, gen);
+      await mgr.processMessage('Ice at 123 Broadway');
+      await mgr.processMessage('edit');
+      const afterNonLocEdit = await mgr.processMessage('2');
+      assert.equal(mgr.getState().gatheredFields.extendedArea, '2 blocks');
+      assert.equal(queries.length, 1);
+      assert.ok(afterNonLocEdit.includes('Verified address: 123 Broadway, Manhattan, NY'));
+      await mgr.processMessage('edit');
+      const afterLocEdit = await mgr.processMessage('789 Oak Ave');
+      assert.equal(queries.length, 2);
+      assert.ok(afterLocEdit.includes('Verified address: 789 Oak Ave, Queens, NY'));
+      assert.equal(mgr.getState().locationCandidates?.length, 1);
+    });
+  });
+
 });

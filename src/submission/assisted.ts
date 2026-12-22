@@ -2,7 +2,7 @@ import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import type { ComplaintTemplate, ComplaintType } from '../complaints/types.js';
 import { getTemplate } from '../complaints/templates/index.js';
 import { hasFieldValue, formatFieldValue } from '../complaints/fields.js';
-import { geocodeNYCLocation, NON_TRADITIONAL_LOCATION_TYPES } from '../geo/nyc-geocoder.js';
+import { geocodeNYCLocation, hasVerifiedCoordinates, NON_TRADITIONAL_LOCATION_TYPES, type GeocoderResult, type NYCLocation } from '../geo/nyc-geocoder.js';
 import { isNonTraditionalAddress } from './portal-helpers.js';
 import { PORTAL_URLS } from './selectors.js';
 import { logger } from '../utils/logger.js';
@@ -40,6 +40,8 @@ export interface HandoffPacket {
   borough?: string;
   formattedAddress?: string;
   geocodeConfidence: number;
+  /** True only when the location has verified coordinates (not a pattern-matched fallback). */
+  geocodeVerified?: boolean;
   /** Copy-paste-ready description for the portal's details box. */
   description: string;
   fields: HandoffField[];
@@ -98,7 +100,8 @@ function buildDescription(
  */
 export async function prepareHandoff(
   type: ComplaintType,
-  fields: Record<string, string | boolean | null>
+  fields: Record<string, string | boolean | null>,
+  preResolvedLocation?: NYCLocation | GeocoderResult | null
 ): Promise<HandoffPacket> {
   const template = getTemplate(type);
   const portalUrl = PORTAL_URLS[type] || DEFAULT_PORTAL;
@@ -109,22 +112,38 @@ export async function prepareHandoff(
   let borough: string | undefined;
   let formattedAddress: string | undefined;
   let geocodeConfidence = 0;
+  let geocodeVerified = false;
   let needsManualPin = false;
 
   if (locationInput) {
     needsManualPin = isNonTraditionalAddress(locationInput);
-    try {
-      const geo = await geocodeNYCLocation(locationInput);
-      if (geo.success && geo.location) {
-        latitude = geo.location.latitude;
-        longitude = geo.location.longitude;
-        borough = geo.location.borough;
-        formattedAddress = geo.location.formattedAddress;
-        geocodeConfidence = geo.location.confidence;
-        if (MANUAL_PIN_TYPES.has(geo.location.locationType)) needsManualPin = true;
+    let resolved: NYCLocation | undefined;
+    let isFallback = false;
+    if (preResolvedLocation !== undefined) {
+      if (preResolvedLocation && 'success' in preResolvedLocation) {
+        isFallback = Boolean(preResolvedLocation.isFallback);
+        if (preResolvedLocation.success) resolved = preResolvedLocation.location;
+      } else if (preResolvedLocation) {
+        resolved = preResolvedLocation;
       }
-    } catch (error) {
-      logger.debug('  → Geocoding failed, continuing without coordinates:', error);
+    } else {
+      try {
+        const geo = await geocodeNYCLocation(locationInput);
+        isFallback = Boolean(geo.isFallback);
+        if (geo.success) resolved = geo.location;
+      } catch (error) {
+        logger.debug('  → Geocoding failed, continuing without coordinates:', error);
+      }
+    }
+
+    if (resolved) {
+      latitude = resolved.latitude;
+      longitude = resolved.longitude;
+      borough = resolved.borough;
+      formattedAddress = resolved.formattedAddress;
+      geocodeConfidence = resolved.confidence;
+      geocodeVerified = !isFallback && hasVerifiedCoordinates(resolved);
+      if (MANUAL_PIN_TYPES.has(resolved.locationType)) needsManualPin = true;
     }
   }
 
@@ -152,6 +171,7 @@ export async function prepareHandoff(
     borough,
     formattedAddress,
     geocodeConfidence,
+    geocodeVerified,
     description,
     fields: fieldSummary,
   };

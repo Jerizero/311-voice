@@ -1,3 +1,5 @@
+import type { GeocoderResult, NYCLocation } from '../geo/nyc-geocoder.js';
+
 export type ComplaintType =
   | 'illegal-parking'
   | 'heat-hot-water'
@@ -66,4 +68,12 @@ export interface ConversationState {
   awaitingSubmissionNumber: boolean;
   /** The saved complaint id awaiting an SR number. */
   pendingComplaintId: number | null;
+  /** Location string that produced pendingGeocode. */
+  pendingGeocodeLocation?: string | null;
+  /** Cached geocode result for the current location string. */
+  pendingGeocode?: GeocoderResult | null;
+  /** Currently selected geocoded location for confirmation and handoff. */
+  selectedLocation?: NYCLocation | null;
+  /** Distinct verified candidate matches available for selection at confirmation. */
+  locationCandidates?: NYCLocation[];
 }
