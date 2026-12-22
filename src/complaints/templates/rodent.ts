@@ -9,13 +9,11 @@ export const rodentTemplate: ComplaintTemplate = {
     {
       name: 'address',
       label: 'Address',
-      required: true,
       type: 'text',
     },
     {
       name: 'sightingType',
       label: 'What you saw',
-      required: true,
       type: 'select',
       options: ['Rats', 'Mice', 'Rat droppings/signs', 'Conditions attracting rodents'],
     },
@@ -24,10 +22,8 @@ export const rodentTemplate: ComplaintTemplate = {
     {
       name: 'details',
       label: 'Additional details',
-      required: false,
       type: 'text',
     },
   ],
-  portalCategory: 'Rodent',
   openDataComplaintTypes: ['Rodent'],
 };

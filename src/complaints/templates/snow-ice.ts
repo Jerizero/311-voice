@@ -9,13 +9,11 @@ export const snowIceTemplate: ComplaintTemplate = {
     {
       name: 'address',
       label: 'Address or intersection',
-      required: true,
       type: 'text',
     },
     {
       name: 'locationType',
       label: 'Location type',
-      required: true,
       type: 'select',
       options: [
         'Sidewalk',
@@ -29,10 +27,8 @@ export const snowIceTemplate: ComplaintTemplate = {
     {
       name: 'extendedArea',
       label: 'Extended area description (if covering multiple blocks)',
-      required: false,
       type: 'text',
     },
   ],
-  portalCategory: 'Snow or Ice',
   openDataComplaintTypes: ['Snow or Ice', 'Snow'],
 };

@@ -15,7 +15,6 @@ export type ComplaintStatus = 'draft' | 'submitted' | 'confirmed';
 export interface Field {
   name: string;
   label: string;
-  required: boolean;
   type: 'text' | 'select' | 'boolean';
   options?: string[]; // For select fields
 }
@@ -27,7 +26,6 @@ export interface ComplaintTemplate {
   locationField: string;
   requiredFields: Field[];
   optionalFields: Field[];
-  portalCategory: string;
   /** Exact NYC Open Data (erm2-nwe9) complaint_type values for status tracking. */
   openDataComplaintTypes?: string[];
 }

@@ -9,13 +9,11 @@ export const noiseResidentialTemplate: ComplaintTemplate = {
     {
       name: 'address',
       label: 'Address',
-      required: true,
       type: 'text',
     },
     {
       name: 'noiseType',
       label: 'Type of noise',
-      required: true,
       type: 'select',
       options: ['Loud music/party', 'Banging/pounding', 'Loud talking', 'Construction'],
     },
@@ -24,10 +22,8 @@ export const noiseResidentialTemplate: ComplaintTemplate = {
     {
       name: 'details',
       label: 'Additional details',
-      required: false,
       type: 'text',
     },
   ],
-  portalCategory: 'Residential Noise',
   openDataComplaintTypes: ['Noise - Residential'],
 };

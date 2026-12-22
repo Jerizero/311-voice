@@ -9,13 +9,11 @@ export const graffitiTemplate: ComplaintTemplate = {
     {
       name: 'address',
       label: 'Address',
-      required: true,
       type: 'text',
     },
     {
       name: 'surface',
       label: 'Surface type',
-      required: true,
       type: 'select',
       options: ['Residential building', 'Commercial building', 'Public property', 'Other'],
     },
@@ -24,10 +22,8 @@ export const graffitiTemplate: ComplaintTemplate = {
     {
       name: 'details',
       label: 'Additional details',
-      required: false,
       type: 'text',
     },
   ],
-  portalCategory: 'Graffiti',
   openDataComplaintTypes: ['Graffiti'],
 };

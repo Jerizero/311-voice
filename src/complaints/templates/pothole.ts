@@ -9,13 +9,11 @@ export const potholeTemplate: ComplaintTemplate = {
     {
       name: 'location',
       label: 'Street location or intersection',
-      required: true,
       type: 'text',
     },
     {
       name: 'surface',
       label: 'Where',
-      required: true,
       type: 'select',
       options: ['Street/roadway', 'Bike lane', 'Crosswalk'],
     },
@@ -24,10 +22,8 @@ export const potholeTemplate: ComplaintTemplate = {
     {
       name: 'details',
       label: 'Additional details',
-      required: false,
       type: 'text',
     },
   ],
-  portalCategory: 'Street Condition',
   openDataComplaintTypes: ['Street Condition', 'Pothole'],
 };

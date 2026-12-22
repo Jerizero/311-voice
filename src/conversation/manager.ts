@@ -243,6 +243,7 @@ export class ConversationManager {
 
     const templateFields = [...template.requiredFields, ...template.optionalFields];
     const fieldByName = new Map(templateFields.map((f) => [f.name, f]));
+    const requiredFieldNames = new Set(template.requiredFields.map((f) => f.name));
 
     const extractPrompt = buildExtractionPrompt(template, userMessage, this.state.gatheredFields);
     const responseText = await this.generate(extractPrompt);
@@ -256,7 +257,7 @@ export class ConversationManager {
         if (value === undefined) continue;
         if (value === null) {
           if (
-            !field.required &&
+            !requiredFieldNames.has(key) &&
             this.state.gatheredFields[key] !== undefined &&
             this.state.gatheredFields[key] !== null
           ) {

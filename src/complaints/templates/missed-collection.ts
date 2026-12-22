@@ -9,13 +9,11 @@ export const missedCollectionTemplate: ComplaintTemplate = {
     {
       name: 'address',
       label: 'Address',
-      required: true,
       type: 'text',
     },
     {
       name: 'collectionType',
       label: 'Type of collection missed',
-      required: true,
       type: 'select',
       options: ['Trash', 'Recycling', 'Compost'],
     },
@@ -24,10 +22,8 @@ export const missedCollectionTemplate: ComplaintTemplate = {
     {
       name: 'scheduledDay',
       label: 'Scheduled collection day',
-      required: false,
       type: 'text',
     },
   ],
-  portalCategory: 'Missed Collection',
   openDataComplaintTypes: ['Missed Collection', 'Missed Collection (All Materials)'],
 };

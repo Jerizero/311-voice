@@ -9,13 +9,11 @@ export const trafficSignalTemplate: ComplaintTemplate = {
     {
       name: 'intersection',
       label: 'Intersection (cross streets)',
-      required: true,
       type: 'text',
     },
     {
       name: 'problemType',
       label: 'Type of problem',
-      required: true,
       type: 'select',
       options: [
         'Signal timing too short',
@@ -33,16 +31,13 @@ export const trafficSignalTemplate: ComplaintTemplate = {
     {
       name: 'direction',
       label: 'Direction of travel affected',
-      required: false,
       type: 'text',
     },
     {
       name: 'timeObserved',
       label: 'Time of day when issue was observed',
-      required: false,
       type: 'text',
     },
   ],
-  portalCategory: 'Traffic Signal',
   openDataComplaintTypes: ['Traffic Signal Condition'],
 };
