@@ -9,20 +9,9 @@
  */
 
 import { fetchJson, isRecord } from '../utils/http.js';
+import { normalizeBoroughUpperCase } from '../utils/boroughs.js';
 
 const DATASET_URL = 'https://data.cityofnewyork.us/resource/erm2-nwe9.json';
-
-const VALID_BOROUGHS = new Set([
-  'MANHATTAN',
-  'BROOKLYN',
-  'QUEENS',
-  'BRONX',
-  'STATEN ISLAND',
-]);
-
-const BOROUGH_ALIASES: Record<string, string> = {
-  'THE BRONX': 'BRONX',
-};
 
 const UNIQUE_KEY_RE = /^\d+$/;
 
@@ -232,9 +221,8 @@ export async function findCandidates(opts: FindCandidatesOptions): Promise<Track
   if (opts.borough !== undefined) {
     const trimmed = opts.borough.trim();
     if (trimmed.length > 0) {
-      const normalized = trimmed.toUpperCase().replace(/\s+/g, ' ');
-      const canonical = BOROUGH_ALIASES[normalized] ?? normalized;
-      if (!VALID_BOROUGHS.has(canonical)) {
+      const canonical = normalizeBoroughUpperCase(trimmed);
+      if (!canonical) {
         return [];
       }
       whereParts.push(`borough='${escapeSoqlString(canonical)}'`);

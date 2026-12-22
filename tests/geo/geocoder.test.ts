@@ -87,6 +87,86 @@ describe('NYC GeoSearch & Autocomplete runtime guards', () => {
     assert.equal(res.location?.formattedAddress, '123 Main Street, New York, NY');
     assert.equal(res.location?.latitude, undefined);
   });
+
+  it('queryNYCGeoSearch maps The Bronx and enforces exact case-sensitive Title Case borough matching', async () => {
+    globalThis.fetch = json({
+      features: [
+        { geometry: { coordinates: [-73.8648, 40.8448] }, properties: { label: '1 Grand Concourse, Bronx, NY', layer: 'address', borough: 'The Bronx', confidence: 0.9 } },
+        { geometry: { coordinates: [-73.9857, 40.7484] }, properties: { label: '100 Main St, NY', layer: 'address', borough: 'manhattan' } },
+        { geometry: { coordinates: [-73.9857, 40.7484] }, properties: { label: '200 Main St, NY', layer: 'address', borough: ' Manhattan ' } },
+        { geometry: { coordinates: [-73.9857, 40.7484] }, properties: { label: '300 Main St, NY', layer: 'address', borough: 'THE BRONX' } },
+        { geometry: { coordinates: [-73.9857, 40.7484] }, properties: { label: '400 Main St, NY', layer: 'address', borough: 'toString' } },
+      ],
+    });
+
+    const res = await queryNYCGeoSearch('Grand Concourse');
+    assert.equal(res.success, true);
+    assert.equal(res.location?.borough, 'Bronx');
+    assert.equal(res.location?.confidence, 0.9);
+    assert.equal(res.alternatives?.length, 4);
+    for (const alt of res.alternatives ?? []) {
+      assert.equal(alt.borough, undefined);
+      assert.equal(alt.confidence, 0.5);
+    }
+  });
+
+  it('preserves distinct empty-result and unknown-error strings between search and autocomplete', async () => {
+    globalThis.fetch = json({ features: [] });
+    const emptySearch = await queryNYCGeoSearch('nowhere');
+    assert.equal(emptySearch.success, false);
+    assert.equal(emptySearch.error, 'No results found for this location');
+
+    const emptyAuto = await queryNYCAutocomplete('nowhere');
+    assert.equal(emptyAuto.success, false);
+    assert.equal(emptyAuto.error, 'No autocomplete results');
+
+    globalThis.fetch = (async () => { throw 'non-error failure'; }) as typeof fetch;
+    const errSearch = await queryNYCGeoSearch('nowhere');
+    assert.equal(errSearch.success, false);
+    assert.equal(errSearch.error, 'NYC GeoSearch API error: Unknown error');
+
+    const errAuto = await queryNYCAutocomplete('nowhere');
+    assert.equal(errAuto.success, false);
+    assert.equal(errAuto.error, 'Autocomplete error: Unknown');
+  });
+
+  it('preserves search vs autocomplete layer mapping, context, and borough differences', async () => {
+    const features = [
+      { geometry: { coordinates: [-73.99, 40.75] }, properties: { label: 'Venue Match', layer: 'venue', source: 'pad', borough: 'Queens', confidence: Number.NaN } },
+      { geometry: { coordinates: [-73.98, 40.76] }, properties: { label: 'Street Match', layer: 'street', borough: 'Brooklyn', confidence: 0.8 } },
+      { geometry: { coordinates: [-73.97, 40.77] }, properties: { label: 'Intersection Match', layer: 'intersection', borough: 'Staten Island' } },
+      { geometry: { coordinates: [-73.96, 40.78] }, properties: { label: 'Address Match', layer: 'address', borough: 'Manhattan', confidence: 0.95 } },
+    ];
+
+    globalThis.fetch = json({ features });
+    const searchRes = await queryNYCGeoSearch('test query');
+    assert.equal(searchRes.success, true);
+    assert.equal(searchRes.location?.locationType, 'street_address');
+    assert.equal(searchRes.location?.isStandardAddress, true);
+    assert.equal(searchRes.location?.borough, 'Queens');
+    assert.equal(searchRes.location?.confidence, 0.5);
+    assert.equal(searchRes.location?.context, 'Source: pad, Layer: venue');
+    assert.equal(searchRes.alternatives?.[0].locationType, 'street_address');
+    assert.equal(searchRes.alternatives?.[0].isStandardAddress, true);
+    assert.equal(searchRes.alternatives?.[1].locationType, 'intersection');
+    assert.equal(searchRes.alternatives?.[1].isStandardAddress, false);
+    assert.equal(searchRes.alternatives?.[2].locationType, 'street_address');
+    assert.equal(searchRes.alternatives?.[2].isStandardAddress, true);
+
+    globalThis.fetch = json({ features });
+    const autoRes = await queryNYCAutocomplete('test query');
+    assert.equal(autoRes.success, true);
+    assert.equal(autoRes.location?.locationType, 'unknown');
+    assert.equal(autoRes.location?.isStandardAddress, false);
+    assert.equal(autoRes.location?.confidence, 0.5);
+    assert.equal('borough' in (autoRes.location ?? {}), false);
+    assert.equal('context' in (autoRes.location ?? {}), false);
+    assert.equal(autoRes.alternatives?.[0].locationType, 'unknown');
+    assert.equal(autoRes.alternatives?.[0].isStandardAddress, false);
+    assert.equal(autoRes.alternatives?.[1].locationType, 'unknown');
+    assert.equal(autoRes.alternatives?.[2].locationType, 'street_address');
+    assert.equal(autoRes.alternatives?.[2].isStandardAddress, true);
+  });
 });
 
 const STANDARD_NYC_ADDRESSES = [

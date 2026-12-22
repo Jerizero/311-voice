@@ -106,6 +106,38 @@ describe('findCandidates', () => {
     assert.equal(calls.length, 0);
   });
 
+  it('collapses internal whitespace in multi-word boroughs and aliases and rejects prototype property names', async () => {
+    const { calls } = stubFetch([]);
+
+    await findCandidates({
+      borough: '  the   bronx  ',
+      filedAfter,
+    });
+    await findCandidates({
+      borough: 'staten   island',
+      filedAfter,
+    });
+
+    assert.equal(calls.length, 2);
+    assert.equal(
+      calls[0].searchParams.get('$where'),
+      "created_date between '2026-03-01T12:00:00' and '2026-03-04T12:00:00' and borough='BRONX'"
+    );
+    assert.equal(
+      calls[1].searchParams.get('$where'),
+      "created_date between '2026-03-01T12:00:00' and '2026-03-04T12:00:00' and borough='STATEN ISLAND'"
+    );
+
+    for (const bad of ['toString', 'constructor', '__proto__']) {
+      const result = await findCandidates({
+        borough: bad,
+        filedAfter,
+      });
+      assert.deepEqual(result, []);
+    }
+    assert.equal(calls.length, 2);
+  });
+
   it('omits borough filter only when borough is missing or blank while keeping date and cross-street filters', async () => {
     const { calls } = stubFetch([]);
 

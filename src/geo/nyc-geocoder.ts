@@ -12,6 +12,7 @@
  */
 
 import { fetchJson, isRecord } from '../utils/http.js';
+import { lookupNYCBorough, type NYCBorough } from '../utils/boroughs.js';
 
 export interface NYCLocation {
   /** Original natural language input */
@@ -27,7 +28,7 @@ export interface NYCLocation {
   longitude?: number;
 
   /** NYC borough */
-  borough?: 'Manhattan' | 'Brooklyn' | 'Queens' | 'Bronx' | 'Staten Island';
+  borough?: NYCBorough;
 
   /** Whether this is a standard street address */
   isStandardAddress: boolean;
@@ -797,6 +798,72 @@ export function parseGeoSearchFeatures(data: unknown): GeoSearchFeature[] {
   return data.features.filter(isGeoSearchFeature);
 }
 
+interface GeoSearchQueryOptions {
+  endpoint: 'search' | 'autocomplete';
+  label: string;
+  emptyError: string;
+  unknownError: string;
+  onEmpty?: () => void;
+  onSuccess?: (results: NYCLocation[]) => void;
+  onError?: (error: unknown) => void;
+  mapFeature: (
+    feature: GeoSearchFeature,
+    base: Pick<NYCLocation, 'originalInput' | 'formattedAddress' | 'latitude' | 'longitude' | 'confidence'>
+  ) => NYCLocation;
+}
+
+async function runGeoSearchQuery(
+  text: string,
+  options: GeoSearchQueryOptions
+): Promise<GeocoderResult> {
+  try {
+    const url = `https://geosearch.planninglabs.nyc/v2/${options.endpoint}?text=${encodeURIComponent(text)}`;
+    const features = await fetchJson(url, {
+      label: options.label,
+      validate: parseGeoSearchFeatures,
+    });
+
+    if (features.length === 0) {
+      options.onEmpty?.();
+      return {
+        success: false,
+        error: options.emptyError,
+      };
+    }
+
+    const results: NYCLocation[] = features.map((feature) => {
+      const [lng, lat] = feature.geometry.coordinates;
+      const rawConfidence = feature.properties.confidence;
+      const confidence =
+        typeof rawConfidence === 'number' && Number.isFinite(rawConfidence)
+          ? rawConfidence
+          : 0.5;
+
+      return options.mapFeature(feature, {
+        originalInput: text,
+        formattedAddress: feature.properties.label,
+        latitude: lat,
+        longitude: lng,
+        confidence,
+      });
+    });
+
+    options.onSuccess?.(results);
+
+    return {
+      success: true,
+      location: results[0],
+      alternatives: results.slice(1),
+    };
+  } catch (error) {
+    options.onError?.(error);
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : options.unknownError,
+    };
+  }
+}
+
 /**
  * NYC GeoSearch API client (Planning Labs)
  * https://geosearch.planninglabs.nyc/
@@ -808,25 +875,19 @@ export function parseGeoSearchFeatures(data: unknown): GeoSearchFeature[] {
 export async function queryNYCGeoSearch(query: string): Promise<GeocoderResult> {
   console.log(`[NYC GeoSearch] Querying: "${query}"`);
 
-  try {
-    const url = `https://geosearch.planninglabs.nyc/v2/search?text=${encodeURIComponent(query)}`;
-    const features = await fetchJson(url, {
-      label: 'NYC GeoSearch',
-      validate: parseGeoSearchFeatures,
-    });
-
-    if (features.length === 0) {
-      console.log('[NYC GeoSearch] No results found');
-      return {
-        success: false,
-        error: 'No results found for this location',
-      };
-    }
-
-    // Convert results to our format
-    const results: NYCLocation[] = features.map((feature) => {
+  return runGeoSearchQuery(query, {
+    endpoint: 'search',
+    label: 'NYC GeoSearch',
+    emptyError: 'No results found for this location',
+    unknownError: 'NYC GeoSearch API error: Unknown error',
+    onEmpty: () => console.log('[NYC GeoSearch] No results found'),
+    onSuccess: (results) => {
+      console.log(`[NYC GeoSearch] Found ${results.length} result(s)`);
+      console.log(`[NYC GeoSearch] Top result: "${results[0].formattedAddress}" (${results[0].latitude}, ${results[0].longitude})`);
+    },
+    onError: (error) => console.error('[NYC GeoSearch] Error:', error),
+    mapFeature: (feature, base) => {
       const props = feature.properties;
-      const [lng, lat] = feature.geometry.coordinates;
 
       // Determine location type from layer
       let locationType: NYCLocation['locationType'] = 'unknown';
@@ -838,48 +899,15 @@ export async function queryNYCGeoSearch(query: string): Promise<GeocoderResult> 
       else if (props.layer === 'venue') locationType = 'street_address';
       else if (props.layer === 'street') locationType = 'street_address';
 
-      // Map borough name to our type
-      let borough: NYCLocation['borough'] | undefined;
-      if (typeof props.borough === 'string') {
-        const boroughMap: Record<string, NYCLocation['borough']> = {
-          'Manhattan': 'Manhattan',
-          'Brooklyn': 'Brooklyn',
-          'Queens': 'Queens',
-          'Bronx': 'Bronx',
-          'The Bronx': 'Bronx',
-          'Staten Island': 'Staten Island',
-        };
-        borough = boroughMap[props.borough];
-      }
-
       return {
-        originalInput: query,
-        formattedAddress: props.label,
-        latitude: lat,
-        longitude: lng,
-        borough,
+        ...base,
+        borough: lookupNYCBorough(props.borough),
         isStandardAddress: locationType === 'street_address',
         locationType,
-        confidence: typeof props.confidence === 'number' && Number.isFinite(props.confidence) ? props.confidence : 0.5,
         context: `Source: ${props.source ?? 'unknown'}, Layer: ${props.layer ?? 'unknown'}`,
       };
-    });
-
-    console.log(`[NYC GeoSearch] Found ${results.length} result(s)`);
-    console.log(`[NYC GeoSearch] Top result: "${results[0].formattedAddress}" (${results[0].latitude}, ${results[0].longitude})`);
-
-    return {
-      success: true,
-      location: results[0],
-      alternatives: results.slice(1),
-    };
-  } catch (error) {
-    console.error('[NYC GeoSearch] Error:', error);
-    return {
-      success: false,
-      error: error instanceof Error ? error.message : 'NYC GeoSearch API error: Unknown error',
-    };
-  }
+    },
+  });
 }
 
 /**
@@ -902,42 +930,15 @@ export async function queryNYCIntersection(street1: string, street2: string, bor
 export async function queryNYCAutocomplete(partialQuery: string): Promise<GeocoderResult> {
   console.log(`[NYC GeoSearch] Autocomplete: "${partialQuery}"`);
 
-  try {
-    const url = `https://geosearch.planninglabs.nyc/v2/autocomplete?text=${encodeURIComponent(partialQuery)}`;
-    const features = await fetchJson(url, {
-      label: 'NYC GeoSearch autocomplete',
-      validate: parseGeoSearchFeatures,
-    });
-
-    if (features.length === 0) {
-      return {
-        success: false,
-        error: 'No autocomplete results',
-      };
-    }
-
-    const results: NYCLocation[] = features.map((feature) => {
-      const [lng, lat] = feature.geometry.coordinates;
-      return {
-        originalInput: partialQuery,
-        formattedAddress: feature.properties.label,
-        latitude: lat,
-        longitude: lng,
-        isStandardAddress: feature.properties.layer === 'address',
-        locationType: feature.properties.layer === 'address' ? 'street_address' : 'unknown',
-        confidence: typeof feature.properties.confidence === 'number' && Number.isFinite(feature.properties.confidence) ? feature.properties.confidence : 0.5,
-      };
-    });
-
-    return {
-      success: true,
-      location: results[0],
-      alternatives: results.slice(1),
-    };
-  } catch (error) {
-    return {
-      success: false,
-      error: error instanceof Error ? error.message : 'Autocomplete error: Unknown',
-    };
-  }
+  return runGeoSearchQuery(partialQuery, {
+    endpoint: 'autocomplete',
+    label: 'NYC GeoSearch autocomplete',
+    emptyError: 'No autocomplete results',
+    unknownError: 'Autocomplete error: Unknown',
+    mapFeature: (feature, base) => ({
+      ...base,
+      isStandardAddress: feature.properties.layer === 'address',
+      locationType: feature.properties.layer === 'address' ? 'street_address' : 'unknown',
+    }),
+  });
 }
