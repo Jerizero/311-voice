@@ -713,6 +713,7 @@ describe('ConversationManager', () => {
     snowTemplate.requiredFields.push({
       name: 'isCorner',
       label: 'Corner lot',
+      required: true,
       type: 'boolean',
     });
     try {
