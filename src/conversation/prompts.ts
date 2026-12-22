@@ -1,6 +1,7 @@
 import type { ComplaintTemplate, ConversationMessage } from '../complaints/types.js';
 import { getAllTemplates } from '../complaints/templates/index.js';
 import { hasFieldValue, formatFieldValue } from '../complaints/fields.js';
+import { hasVerifiedCoordinates, type GeocoderResult, type NYCLocation } from '../geo/nyc-geocoder.js';
 
 export function buildClassificationPrompt(userMessage: string, history: ConversationMessage[]): string {
   const templateInfo = getAllTemplates()
@@ -134,9 +135,26 @@ Example for illegal-parking: {"location": "45th and 9th Ave", "violationType": "
 Example for snow-ice: {"address": "135th and Riverside", "locationType": "Sidewalk"}`;
 }
 
+export interface ConfirmationLocationInfo {
+  locationInput: string;
+  geocodeResult: GeocoderResult;
+  selectedLocation: NYCLocation | null;
+  candidates: NYCLocation[];
+  needsManualPin: boolean;
+}
+
+function formatCandidateLabel(loc: NYCLocation): string {
+  const addr = loc.formattedAddress || loc.originalInput;
+  if (loc.borough && !addr.toLowerCase().includes(loc.borough.toLowerCase())) {
+    return `${addr} (${loc.borough})`;
+  }
+  return addr;
+}
+
 export function buildConfirmationSummary(
   template: ComplaintTemplate,
-  fields: Record<string, string | boolean | null>
+  fields: Record<string, string | boolean | null>,
+  locationInfo?: ConfirmationLocationInfo | null
 ): string {
   const lines: string[] = [
     `\n${'='.repeat(50)}`,
@@ -158,9 +176,35 @@ export function buildConfirmationSummary(
     }
   }
 
-  lines.push(`${'='.repeat(50)}`);
-  lines.push('');
-  lines.push('Type "yes" to file this complaint, "edit" to make changes, or "cancel" to drop it.');
+  if (locationInfo) {
+    const { locationInput, geocodeResult, selectedLocation, candidates, needsManualPin } = locationInfo;
+    const isVerified = selectedLocation !== null && !geocodeResult.isFallback && hasVerifiedCoordinates(selectedLocation);
+    lines.push('', 'Location verification:');
+    if (isVerified) {
+      lines.push(`  Verified address: ${selectedLocation.formattedAddress || locationInput}`);
+      if (selectedLocation.borough) lines.push(`  Borough: ${selectedLocation.borough}`);
+      if (needsManualPin) lines.push('  Manual pin required: You will need to drop/confirm the map pin on the NYC 311 portal.');
+      if (candidates.length > 1) {
+        lines.push('  Matching locations (type a number to switch):');
+        candidates.forEach((cand, idx) => {
+          lines.push(`    ${idx + 1}. ${formatCandidateLabel(cand)}${cand === selectedLocation ? ' [selected]' : ''}`);
+        });
+      }
+    } else {
+      const reason = geocodeResult.error && geocodeResult.error !== 'offline' ? ` (${geocodeResult.error})` : '';
+      lines.push(`  Warning: Could not verify "${locationInput}" with NYC GeoSearch${reason}.`);
+      lines.push('  Status tracking ("track") will not auto-match without verified coordinates or cross streets.');
+      if (needsManualPin) lines.push('  Manual pin required: You will need to drop/confirm the map pin on the NYC 311 portal.');
+      lines.push('  Type "edit" to refine the address, or "yes" to proceed with unverified text guidance.');
+    }
+  }
+
+  lines.push(`${'='.repeat(50)}`, '');
+  lines.push(
+    locationInfo && locationInfo.candidates.length > 1
+      ? `Type a number (1-${locationInfo.candidates.length}) to pick a location, "yes" to file this complaint, "edit" to make changes, or "cancel" to drop it.`
+      : 'Type "yes" to file this complaint, "edit" to make changes, or "cancel" to drop it.'
+  );
 
   return lines.join('\n');
 }

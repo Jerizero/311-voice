@@ -341,4 +341,35 @@ describe('prepareHandoff', () => {
       assert.ok(!handoff.description.includes('pedestrian bridge'), place);
     }
   });
+
+  it('reuses pre-resolved location or null without calling GeoSearch and sets geocodeVerified', async () => {
+    delete process.env.GEO_OFFLINE;
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => { fetchCalls++; throw new Error('unexpected fetch'); }) as typeof fetch;
+    try {
+      const verified = await prepareHandoff('snow-ice', { address: '123 Broadway', locationType: 'Sidewalk' }, {
+        originalInput: '123 Broadway', formattedAddress: '123 Broadway, Brooklyn, NY',
+        latitude: 40.71, longitude: -73.963, borough: 'Brooklyn',
+        isStandardAddress: true, locationType: 'street_address', confidence: 0.92,
+      });
+      assert.equal(fetchCalls, 0);
+      assert.equal(verified.geocodeVerified, true);
+      assert.equal(verified.borough, 'Brooklyn');
+      assert.equal(verified.latitude, 40.71);
+      assert.equal(verified.longitude, -73.963);
+
+      const failed = await prepareHandoff('snow-ice', { address: '123 Broadway' }, null);
+      assert.equal(fetchCalls, 0);
+      assert.equal(failed.geocodeVerified, false);
+      assert.equal(failed.latitude, undefined);
+
+      process.env.GEO_OFFLINE = '1';
+      const fallback = await prepareHandoff('snow-ice', { address: '123 Main Street' });
+      assert.equal(fallback.geocodeVerified, false);
+      assert.equal(fallback.formattedAddress, '123 Main Street, New York, NY');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
