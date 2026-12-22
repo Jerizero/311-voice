@@ -14,9 +14,6 @@
 import { fetchJson, isRecord } from '../utils/http.js';
 
 export interface NYCLocation {
-  /** Original natural language input */
-  originalInput: string;
-
   /** Formatted address that NYC 311 might accept */
   formattedAddress?: string;
 
@@ -43,12 +40,6 @@ export interface NYCLocation {
     street1: string;
     street2: string;
   };
-
-  /** Nearby standard address that could be used as a fallback */
-  nearbyAddress?: string;
-
-  /** Additional context about the location */
-  context?: string;
 }
 
 export interface GeocoderResult {
@@ -627,7 +618,6 @@ export async function geocodeNYCLocation(input: string): Promise<GeocoderResult>
       return {
         success: true,
         location: {
-          originalInput: input,
           formattedAddress: data.address,
           latitude: data.lat,
           longitude: data.lng,
@@ -635,7 +625,6 @@ export async function geocodeNYCLocation(input: string): Promise<GeocoderResult>
           isStandardAddress: false,
           locationType: landmarkType === 'unknown' ? 'landmark' : landmarkType,
           confidence: 0.95,
-          context: `Known landmark: ${landmark}`,
         },
       };
     }
@@ -697,13 +686,11 @@ function fallbackGeocode(
     return {
       success: true,
       location: {
-        originalInput: input,
         formattedAddress: `${crossStreets.street1} and ${crossStreets.street2}, New York, NY`,
         isStandardAddress: false,
         locationType: 'intersection',
         confidence: 0.5,
         crossStreets,
-        context: 'Pattern-matched intersection (no API coordinates)',
       },
     };
   }
@@ -712,12 +699,10 @@ function fallbackGeocode(
     return {
       success: true,
       location: {
-        originalInput: input,
         formattedAddress: input.includes('New York') ? input : `${input}, New York, NY`,
         isStandardAddress: true,
         locationType: 'street_address',
         confidence: 0.6,
-        context: 'Pattern-matched address (no API verification)',
       },
     };
   }
@@ -726,11 +711,9 @@ function fallbackGeocode(
   return {
     success: false,
     location: {
-      originalInput: input,
       isStandardAddress: false,
       locationType: 'unknown',
       confidence: 0.2,
-      context: 'Could not geocode - manual entry may be required',
     },
     error: geoSearchResult.error || 'Could not geocode this location',
   };
@@ -747,32 +730,9 @@ interface GeoSearchFeature {
     coordinates: [number, number]; // [lng, lat]
   };
   properties: {
-    id: string;
-    gid: string;
     layer?: string;
-    source?: string;
-    source_id: string;
-    name: string;
-    housenumber?: string;
-    street?: string;
-    postalcode?: string;
     confidence?: number;
-    match_type?: string;
-    accuracy?: string;
-    country?: string;
-    country_gid?: string;
-    country_a?: string;
-    region?: string;
-    region_gid?: string;
-    region_a?: string;
-    county?: string;
-    county_gid?: string;
-    locality?: string;
-    locality_gid?: string;
     borough?: string;
-    borough_gid?: string;
-    neighbourhood?: string;
-    neighbourhood_gid?: string;
     label: string;
   };
 }
@@ -853,7 +813,6 @@ export async function queryNYCGeoSearch(query: string): Promise<GeocoderResult> 
       }
 
       return {
-        originalInput: query,
         formattedAddress: props.label,
         latitude: lat,
         longitude: lng,
@@ -861,7 +820,6 @@ export async function queryNYCGeoSearch(query: string): Promise<GeocoderResult> 
         isStandardAddress: locationType === 'street_address',
         locationType,
         confidence: typeof props.confidence === 'number' && Number.isFinite(props.confidence) ? props.confidence : 0.5,
-        context: `Source: ${props.source ?? 'unknown'}, Layer: ${props.layer ?? 'unknown'}`,
       };
     });
 
@@ -919,7 +877,6 @@ export async function queryNYCAutocomplete(partialQuery: string): Promise<Geocod
     const results: NYCLocation[] = features.map((feature) => {
       const [lng, lat] = feature.geometry.coordinates;
       return {
-        originalInput: partialQuery,
         formattedAddress: feature.properties.label,
         latitude: lat,
         longitude: lng,
