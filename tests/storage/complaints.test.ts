@@ -1,9 +1,11 @@
 import { describe, it, before, afterEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setupTestDb, cleanTestDb, teardownTestDb } from '../helpers/db-setup.js';
+import { getDb } from '../../src/storage/db.js';
 import {
   createComplaint,
   getComplaint,
+  listComplaints,
   updateComplaint,
 } from '../../src/storage/complaints.js';
 
@@ -61,5 +63,28 @@ describe('complaints storage', () => {
     assert.equal(cleared.nycUniqueKey, null);
     assert.equal(cleared.nycStatus, null);
     assert.equal(cleared.nycCheckedAt, null);
+  });
+
+  it('falls back to {} when stored fields JSON is malformed or non-object', () => {
+    const db = getDb();
+    const insert = db.prepare(`INSERT INTO complaints (type, status, fields) VALUES ('snow-ice', 'draft', ?)`);
+    for (const raw of ['{invalid json', 'null', '["array"]', '"string"', '42']) {
+      const { lastInsertRowid } = insert.run(raw);
+      const fetched = getComplaint(lastInsertRowid as number);
+      assert.ok(fetched);
+      assert.deepEqual(fetched.fields, {});
+    }
+    assert.equal(listComplaints().length, 5);
+  });
+
+  it('persists geocoded metadata atomically on createComplaint', () => {
+    const c = createComplaint(
+      'pothole',
+      { location: '100 Main St' },
+      { latitude: 40.7128, longitude: -74.006, borough: 'MANHATTAN' }
+    );
+    assert.equal(c.latitude, 40.7128);
+    assert.equal(c.longitude, -74.006);
+    assert.equal(c.borough, 'MANHATTAN');
   });
 });

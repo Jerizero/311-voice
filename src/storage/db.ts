@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { homedir } from 'node:os';
 
+export const DB_BUSY_TIMEOUT_MS = 5_000;
+
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
 const SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'] as const;
@@ -84,7 +86,7 @@ export function getDb(): DatabaseType {
       dbPath = join(dataDir, 'complaints.db');
     }
     ensureSecureDbFile(dbPath);
-    db = new Database(dbPath);
+    db = new Database(dbPath, { timeout: DB_BUSY_TIMEOUT_MS });
     runSchema(db);
     restrictDbPermissions(dbPath);
   }
@@ -102,7 +104,7 @@ export function initDb(customPath: string): DatabaseType {
 export function initTestDb(): DatabaseType {
   closeDb();
   dbPath = ':memory:';
-  db = new Database(':memory:');
+  db = new Database(':memory:', { timeout: DB_BUSY_TIMEOUT_MS });
   runSchema(db);
   return db;
 }
