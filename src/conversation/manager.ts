@@ -1,5 +1,6 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import type {
+  ComplaintStatus,
   ComplaintType,
   ConversationState,
 } from '../complaints/types.js';
@@ -15,6 +16,7 @@ import {
   getComplaint,
   updateComplaint,
   listComplaints,
+  countComplaints,
   deleteComplaint,
 } from '../storage/complaints.js';
 import { prepareHandoff, openInBrowser, formatHandoff, extractLocationValue } from '../submission/assisted.js';
@@ -71,6 +73,38 @@ export function parseDraftCommand(input: string): DraftCommand | null {
       return { type: 'usage', id, message: 'Usage: log <id> <sr> (e.g. "log 3 311-27497400")' };
     }
   }
+  return null;
+}
+
+export interface HistoryOptions {
+  limit?: number | null;
+  status?: ComplaintStatus;
+}
+
+const DEFAULT_HISTORY_LIMIT = 15;
+
+/**
+ * Parse a direct `history` CLI command (`history`, `history all`, `history drafts`, or `history <n>`),
+ * returning `null` for natural-language phrases or invalid limits so they fall through to `processMessage`.
+ */
+export function parseHistoryCommand(input: string): HistoryOptions | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split(/\s+/);
+  if (parts[0].toLowerCase() !== 'history') return null;
+
+  if (parts.length === 1) return {};
+  if (parts.length !== 2) return null;
+
+  const arg = parts[1].toLowerCase();
+  if (arg === 'all') return { limit: null };
+  if (arg === 'drafts') return { status: 'draft' };
+
+  if (/^\d+$/.test(arg)) {
+    const n = Number(arg);
+    return Number.isSafeInteger(n) && n > 0 ? { limit: n } : null;
+  }
+
   return null;
 }
 
@@ -419,15 +453,33 @@ export class ConversationManager {
     return this.showHistory();
   }
 
-  /** Format the recent-complaints list with honest, per-status labels. */
-  showHistory(): string {
-    const complaints = listComplaints({ limit: 15 });
+  /** Format the complaints list with honest, per-status labels and a truncation notice when capped. */
+  showHistory(options?: HistoryOptions): string {
+    const status = options?.status;
+    const rawLimit = options?.limit;
+    const limit =
+      rawLimit === null
+        ? undefined
+        : rawLimit === undefined || !Number.isSafeInteger(rawLimit) || rawLimit <= 0
+          ? DEFAULT_HISTORY_LIMIT
+          : rawLimit;
+
+    const complaints = listComplaints({ status, limit });
+    const total = countComplaints({ status });
 
     if (complaints.length === 0) {
-      return "You haven't started any complaints yet.";
+      return status === 'draft'
+        ? "You don't have any saved drafts."
+        : "You haven't started any complaints yet.";
     }
 
-    const lines = ['Your recent complaints:\n'];
+    const heading =
+      status === 'draft'
+        ? 'Your saved drafts:\n'
+        : rawLimit === null
+          ? 'Your complaints:\n'
+          : 'Your recent complaints:\n';
+    const lines = [heading];
     for (const c of complaints) {
       const template = getTemplate(c.type);
       const date = c.createdAt.toLocaleDateString();
@@ -435,6 +487,13 @@ export class ConversationManager {
       if (c.confirmationNumber) {
         lines.push(`   SR: ${c.confirmationNumber}`);
       }
+    }
+    if (total > complaints.length) {
+      const noun = status === 'draft' ? 'drafts' : 'complaints';
+      lines.push('');
+      lines.push(
+        `Showing ${complaints.length} of ${total} ${noun}. Run "history all" or "history <n>" to see more.`
+      );
     }
     if (complaints.some((c) => c.status === 'draft')) {
       lines.push('');

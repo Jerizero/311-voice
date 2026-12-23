@@ -6,6 +6,7 @@ import {
   getComplaint,
   updateComplaint,
 } from '../../src/storage/complaints.js';
+import { countComplaints } from '../../src/storage/complaints.js';
 
 describe('complaints storage', () => {
   before(() => setupTestDb());
@@ -61,5 +62,24 @@ describe('complaints storage', () => {
     assert.equal(cleared.nycUniqueKey, null);
     assert.equal(cleared.nycStatus, null);
     assert.equal(cleared.nycCheckedAt, null);
+  });
+
+  it('countComplaints returns total and filtered counts by type and status', () => {
+    assert.equal(countComplaints(), 0);
+
+    const c1 = createComplaint('pothole', { location: '1st Ave', surface: 'Street/roadway' });
+    createComplaint('pothole', { location: '2nd Ave', surface: 'Street/roadway' });
+    const c3 = createComplaint('snow-ice', { address: '3rd Ave', locationType: 'Sidewalk' });
+
+    updateComplaint(c1.id!, { status: 'submitted', confirmationNumber: '311-10000001' });
+    updateComplaint(c3.id!, { status: 'submitted', confirmationNumber: '311-10000002' });
+
+    assert.equal(countComplaints(), 3);
+    assert.equal(countComplaints({ type: 'pothole' }), 2);
+    assert.equal(countComplaints({ type: 'snow-ice' }), 1);
+    assert.equal(countComplaints({ status: 'draft' }), 1);
+    assert.equal(countComplaints({ status: 'submitted' }), 2);
+    assert.equal(countComplaints({ type: 'pothole', status: 'draft' }), 1);
+    assert.equal(countComplaints({ type: 'snow-ice', status: 'draft' }), 0);
   });
 });

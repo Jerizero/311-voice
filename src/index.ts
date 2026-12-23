@@ -2,7 +2,7 @@
 
 import { createInterface } from 'node:readline';
 import { Command } from 'commander';
-import { ConversationManager, parseDraftCommand } from './conversation/manager.js';
+import { ConversationManager, parseDraftCommand, parseHistoryCommand } from './conversation/manager.js';
 import { getAllTemplates } from './complaints/templates/index.js';
 import { promptLabel } from './conversation/prompt-label.js';
 import { loadEnv } from './utils/env.js';
@@ -61,7 +61,7 @@ How this works:
 4. Run "track" a day or two later to check the live status via NYC Open Data.
 
 Commands:
-  history          list your complaints and their status
+  history [all|drafts|<n>]  list your complaints and their status
   resume [id]      reopen a saved draft to finish filing
   log <id> <sr>    attach an SR number to a saved draft
   delete <id>      remove a saved draft
@@ -136,9 +136,10 @@ async function main() {
       }
 
       const draftCmd = parseDraftCommand(trimmed);
+      const historyCmd = parseHistoryCommand(trimmed);
       const isUnlinkCmd = cmd === 'unlink' || cmd.startsWith('unlink ');
 
-      if (midComplaint && (cmd === 'track' || cmd === 'history' || isUnlinkCmd || draftCmd?.type === 'resume')) {
+      if (midComplaint && (cmd === 'track' || historyCmd !== null || isUnlinkCmd || draftCmd?.type === 'resume')) {
         console.log(`\nFinish this complaint first, or type cancel. (${promptLabel(state).slice(0, -2)})`);
         prompt();
         return;
@@ -165,8 +166,8 @@ async function main() {
         return;
       }
 
-      if (cmd === 'history') {
-        console.log('\n' + manager.showHistory());
+      if (historyCmd !== null) {
+        console.log('\n' + manager.showHistory(historyCmd));
         prompt();
         return;
       }

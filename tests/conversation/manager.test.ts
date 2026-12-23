@@ -11,6 +11,7 @@ import {
   parseComplaintId,
   parseDraftCommand,
 } from '../../src/conversation/manager.js';
+import { parseHistoryCommand } from '../../src/conversation/manager.js';
 import { promptLabel } from '../../src/conversation/prompt-label.js';
 import { getTemplate } from '../../src/complaints/templates/index.js';
 import {
@@ -848,6 +849,96 @@ describe('ConversationManager', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it('parseHistoryCommand parses history, all, drafts, and positive limits while letting other phrases fall through', () => {
+    assert.deepEqual(parseHistoryCommand('history'), {});
+    assert.deepEqual(parseHistoryCommand('  HISTORY  '), {});
+    assert.deepEqual(parseHistoryCommand('history all'), { limit: null });
+    assert.deepEqual(parseHistoryCommand('HISTORY  ALL'), { limit: null });
+    assert.deepEqual(parseHistoryCommand('history drafts'), { status: 'draft' });
+    assert.deepEqual(parseHistoryCommand('history 5'), { limit: 5 });
+    assert.deepEqual(parseHistoryCommand('history 25'), { limit: 25 });
+
+    for (const invalid of [
+      '',
+      'history 0',
+      'history -5',
+      'history 1.5',
+      'history 3abc',
+      'history 999999999999999999999',
+      'history of potholes',
+      'history all extra',
+      'history drafts 5',
+      'my history',
+    ]) {
+      assert.equal(parseHistoryCommand(invalid), null, `expected null for "${invalid}"`);
+    }
+  });
+
+  it('showHistory shows truncation notice above 15 rows and supports all and explicit limits', () => {
+    const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+    const ids: number[] = [];
+
+    for (let i = 1; i <= 15; i++) {
+      ids.push(createComplaint('pothole', { location: `${i} Main St`, surface: 'Street/roadway' }).id!);
+    }
+    const atCap = mgr.showHistory();
+    assert.ok(!atCap.includes('Showing '), `unexpected truncation at 15 rows: ${atCap}`);
+    assert.ok(atCap.includes(`#${ids[0]} -`) && atCap.includes(`#${ids[14]} -`));
+
+    for (let i = 16; i <= 18; i++) {
+      ids.push(createComplaint('pothole', { location: `${i} Main St`, surface: 'Street/roadway' }).id!);
+    }
+
+    const capped = mgr.showHistory();
+    assert.ok(capped.includes('Showing 15 of 18 complaints'), `got: ${capped}`);
+    assert.ok(capped.includes('history all') && capped.includes('history <n>'), `got: ${capped}`);
+    assert.ok(capped.includes(`#${ids[17]} -`) && !capped.includes(`#${ids[0]} -`));
+
+    const all = mgr.showHistory({ limit: null });
+    assert.ok(!all.includes('Showing '), `unexpected truncation for history all: ${all}`);
+    assert.ok(all.includes(`#${ids[17]} -`) && all.includes(`#${ids[0]} -`));
+
+    const topFive = mgr.showHistory({ limit: 5 });
+    assert.ok(topFive.includes('Showing 5 of 18 complaints'), `got: ${topFive}`);
+    assert.ok(topFive.includes(`#${ids[17]} -`) && topFive.includes(`#${ids[13]} -`) && !topFive.includes(`#${ids[12]} -`));
+
+    const higherLimit = mgr.showHistory({ limit: 25 });
+    assert.ok(!higherLimit.includes('Showing '), `unexpected truncation for limit 25: ${higherLimit}`);
+    assert.ok(higherLimit.includes(`#${ids[17]} -`) && higherLimit.includes(`#${ids[0]} -`));
+  });
+
+  it('showHistory filters drafts, shows dedicated empty drafts message, and truncates above 15 drafts', () => {
+    const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+
+    const submitted = createComplaint('snow-ice', { address: '100 Main St', locationType: 'Sidewalk' });
+    updateComplaint(submitted.id!, {
+      status: 'submitted',
+      confirmationNumber: '311-66666666',
+      submittedAt: new Date(),
+    });
+
+    const noDrafts = mgr.showHistory({ status: 'draft' });
+    assert.ok(noDrafts.includes("don't have any saved drafts"), `got: ${noDrafts}`);
+    assert.ok(!noDrafts.includes("haven't started any complaints"));
+
+    const draftIds: number[] = [];
+    for (let i = 1; i <= 2; i++) {
+      draftIds.push(createComplaint('pothole', { location: `${i} Elm St`, surface: 'Street/roadway' }).id!);
+    }
+    const twoDrafts = mgr.showHistory({ status: 'draft' });
+    assert.ok(twoDrafts.includes('Your saved drafts:'), `got: ${twoDrafts}`);
+    assert.ok(twoDrafts.includes(`#${draftIds[0]} -`) && twoDrafts.includes(`#${draftIds[1]} -`));
+    assert.ok(!twoDrafts.includes(`#${submitted.id} -`));
+    assert.ok(!twoDrafts.includes('Showing '));
+
+    for (let i = 3; i <= 17; i++) {
+      createComplaint('pothole', { location: `${i} Elm St`, surface: 'Street/roadway' });
+    }
+    const cappedDrafts = mgr.showHistory({ status: 'draft' });
+    assert.ok(cappedDrafts.includes('Showing 15 of 17 drafts'), `got: ${cappedDrafts}`);
+    assert.ok(!cappedDrafts.includes(`#${submitted.id} -`));
   });
 
 });

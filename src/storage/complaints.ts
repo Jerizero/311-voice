@@ -151,6 +151,27 @@ export function listComplaints(filters?: {
   return rows.map(toComplaintData);
 }
 
+export function countComplaints(filters?: {
+  type?: ComplaintType;
+  status?: ComplaintStatus;
+}): number {
+  let query = 'SELECT COUNT(*) AS count FROM complaints WHERE 1=1';
+  const params: string[] = [];
+
+  if (filters?.type) {
+    query += ' AND type = ?';
+    params.push(filters.type);
+  }
+  if (filters?.status) {
+    query += ' AND status = ?';
+    params.push(filters.status);
+  }
+
+  const stmt = getDb().prepare(query);
+  const row = stmt.get(...params) as { count: number };
+  return row.count;
+}
+
 export function deleteComplaint(id: number): boolean {
   const stmt = getDb().prepare('DELETE FROM complaints WHERE id = ?');
   const result = stmt.run(id);
