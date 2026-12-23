@@ -108,10 +108,18 @@ export function buildExtractionPrompt(
 ): string {
   const allFields = [...template.requiredFields, ...template.optionalFields];
   const fieldDescriptions = allFields.map(f => {
-    if (f.type === 'select' && f.options) {
-      return `- ${f.name}: ${f.label} (valid values: ${f.options.join(', ')})`;
+    const hints: string[] = [];
+    if (!f.required) {
+      hints.push('optional');
     }
-    return `- ${f.name}: ${f.label}`;
+    if (f.type === 'select' && f.options) {
+      hints.push(`valid values: ${f.options.join(', ')}`);
+    } else if (f.type === 'boolean') {
+      hints.push('boolean: true or false');
+    }
+    return hints.length > 0
+      ? `- ${f.name}: ${f.label} (${hints.join('; ')})`
+      : `- ${f.name}: ${f.label}`;
   });
 
   return `Extract information from this user message for a ${template.displayName} complaint.
@@ -126,7 +134,9 @@ User message: "${userMessage}"
 
 Extract any new or updated field values from the message.
 For select fields, match to the closest valid option.
-Respond with a JSON object of field names to values. Only include fields that were mentioned or can be inferred.
+For boolean fields, return JSON true or false (not a string).
+If the user asks to remove or clear an optional field, set that field to null. Never set required fields to null.
+Respond with a JSON object of field names to values. Only include fields that were mentioned, cleared, or can be inferred.
 
 IMPORTANT: Use exact field names from the list above.
 
