@@ -44,6 +44,70 @@ describe('extractCrossStreets', () => {
   it('returns null for non-intersection', () => {
     assert.equal(extractCrossStreets('123 Main Street'), null);
   });
+
+  it('extracts X at Y, X @ Y, and at X at Y patterns', () => {
+    assert.deepEqual(extractCrossStreets('5th Ave at 42nd St'), {
+      street1: '5th Ave',
+      street2: '42nd St',
+    });
+    assert.deepEqual(extractCrossStreets('Broadway @ Canal St'), {
+      street1: 'Broadway',
+      street2: 'Canal St',
+    });
+    assert.deepEqual(extractCrossStreets('at 5th Ave at 42nd St'), {
+      street1: '5th Ave',
+      street2: '42nd St',
+    });
+  });
+
+  it('truncates street2 at the first comma', () => {
+    assert.deepEqual(extractCrossStreets('Broadway and 42nd St, Manhattan'), {
+      street1: 'Broadway',
+      street2: '42nd St',
+    });
+    assert.deepEqual(extractCrossStreets('5th Ave @ 42nd St, Midtown, NY'), {
+      street1: '5th Ave',
+      street2: '42nd St',
+    });
+  });
+
+  it('handles mixed case, extra internal spaces, tabs, and newlines', () => {
+    assert.deepEqual(extractCrossStreets('  CORNER   OF\t5th Ave  AND\n 42nd   St  '), {
+      street1: '5th Ave',
+      street2: '42nd St',
+    });
+    assert.deepEqual(extractCrossStreets('AT   Broadway\t\tAT\n7th Ave'), {
+      street1: 'Broadway',
+      street2: '7th Ave',
+    });
+  });
+
+  it('preserves precedence of and/& over at/@', () => {
+    assert.deepEqual(extractCrossStreets('Broadway and 42nd St @ 7th Ave'), {
+      street1: 'Broadway',
+      street2: '42nd St @ 7th Ave',
+    });
+  });
+
+  it('returns null for prefix-only, empty-part, or leading-comma inputs', () => {
+    assert.equal(extractCrossStreets(''), null);
+    assert.equal(extractCrossStreets('   '), null);
+    assert.equal(extractCrossStreets('corner of 42nd St'), null);
+    assert.equal(extractCrossStreets('at 42nd St'), null);
+    assert.equal(extractCrossStreets('and Broadway'), null);
+    assert.equal(extractCrossStreets('Broadway and'), null);
+    assert.equal(extractCrossStreets('Broadway and , Manhattan'), null);
+  });
+
+  it('completes in linear time on long whitespace-padded non-matching input (ReDoS regression)', () => {
+    const payload = '123' + ' '.repeat(10_000) + 'Broadway';
+    const start = performance.now();
+    const result = extractCrossStreets(payload);
+    const elapsedMs = performance.now() - start;
+
+    assert.equal(result, null);
+    assert.ok(elapsedMs < 100, `Expected linear-time execution (<100ms), took ${elapsedMs.toFixed(2)}ms`);
+  });
 });
 
 describe('NYC GeoSearch & Autocomplete runtime guards', () => {

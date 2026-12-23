@@ -90,24 +90,39 @@ export function detectLocationType(input: string): NYCLocation['locationType'] {
   return 'unknown';
 }
 
+const CROSS_STREET_PATTERNS: ReadonlyArray<{ prefix: RegExp; separator: RegExp }> = [
+  { prefix: /^corner of /i, separator: / (?:and|&) /i },
+  { prefix: /^at /i, separator: / (?:at|@) /i },
+];
+
+function splitCrossStreets(
+  normalized: string,
+  prefix: RegExp,
+  separator: RegExp,
+): { street1: string; street2: string } | null {
+  const candidate = normalized.replace(prefix, '');
+  const match = separator.exec(candidate);
+  if (!match) return null;
+
+  const street1 = candidate.slice(0, match.index).trim();
+  const rest = candidate.slice(match.index + match[0].length);
+  const commaIdx = rest.indexOf(',');
+  const street2 = (commaIdx === -1 ? rest : rest.slice(0, commaIdx)).trim();
+
+  if (!street1 || !street2) return null;
+  return { street1, street2 };
+}
+
 /**
  * Extracts cross streets from intersection descriptions
  */
 export function extractCrossStreets(input: string): { street1: string; street2: string } | null {
-  // Pattern: "X and Y" or "X & Y" or "corner of X and Y"
-  const patterns = [
-    /(?:corner of\s+)?(.+?)\s+(?:and|&)\s+(.+?)(?:,|$)/i,
-    /(?:at\s+)?(.+?)\s+(?:at|@)\s+(.+?)(?:,|$)/i,
-  ];
+  const normalized = input.trim().replace(/\s+/g, ' ');
+  if (!normalized) return null;
 
-  for (const pattern of patterns) {
-    const match = input.match(pattern);
-    if (match) {
-      return {
-        street1: match[1].trim(),
-        street2: match[2].trim(),
-      };
-    }
+  for (const { prefix, separator } of CROSS_STREET_PATTERNS) {
+    const parsed = splitCrossStreets(normalized, prefix, separator);
+    if (parsed) return parsed;
   }
 
   return null;
