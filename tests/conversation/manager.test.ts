@@ -850,4 +850,77 @@ describe('ConversationManager', () => {
     }
   });
 
+  it('supports offline local commands and draft flows without a Gemini API key', async () => {
+    const prevGemini = process.env.GEMINI_API_KEY;
+    const prevGoogle = process.env.GOOGLE_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GOOGLE_API_KEY;
+
+    try {
+      const mgr = new ConversationManager(undefined, false);
+      assert.ok(mgr.showHistory().includes("haven't started any complaints"));
+
+      const first = createComplaint('snow-ice', {
+        address: '123 Main Street',
+        locationType: 'Sidewalk',
+      });
+      const second = createComplaint('pothole', { address: '456 Broadway' });
+
+      const resumed = await mgr.resumeDraft(first.id!);
+      assert.ok(resumed.toLowerCase().includes('ready to file'), `got: ${resumed}`);
+      assert.equal(mgr.getState().awaitingSubmissionNumber, true);
+
+      const skipped = await mgr.processMessage('skip');
+      assert.ok(skipped.toLowerCase().includes('draft'), `got: ${skipped}`);
+      assert.equal(mgr.getState().awaitingSubmissionNumber, false);
+
+      await mgr.resumeDraft(first.id!);
+      const logged = await mgr.processMessage('311-99887766');
+      assert.ok(logged.includes('311-99887766'), `got: ${logged}`);
+      assert.equal(getComplaint(first.id!)?.status, 'submitted');
+
+      const deleted = mgr.deleteDraft(second.id!);
+      assert.ok(deleted.toLowerCase().includes('deleted'), `got: ${deleted}`);
+      assert.equal(getComplaint(second.id!), null);
+    } finally {
+      if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevGemini;
+      if (prevGoogle === undefined) delete process.env.GOOGLE_API_KEY;
+      else process.env.GOOGLE_API_KEY = prevGoogle;
+    }
+  });
+
+  it('throws actionable lazy errors on complaint turns when key is missing or a placeholder', async () => {
+    const prevGemini = process.env.GEMINI_API_KEY;
+    const prevGoogle = process.env.GOOGLE_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GOOGLE_API_KEY;
+
+    try {
+      const missingMgr = new ConversationManager(undefined, false);
+      await assert.rejects(
+        () => missingMgr.processMessage('Ice on sidewalk at 123 Main St'),
+        /GEMINI_API_KEY or GOOGLE_API_KEY.*required/i,
+      );
+
+      process.env.GEMINI_API_KEY = 'your_api_key_here';
+      const placeholderMgr = new ConversationManager(undefined, false);
+      await assert.rejects(
+        () => placeholderMgr.processMessage('Ice on sidewalk at 123 Main St'),
+        /placeholder/i,
+      );
+
+      const explicitPlaceholderMgr = new ConversationManager('YOUR_KEY_HERE', false);
+      await assert.rejects(
+        () => explicitPlaceholderMgr.processMessage('Pothole on 5th Ave'),
+        /placeholder/i,
+      );
+    } finally {
+      if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevGemini;
+      if (prevGoogle === undefined) delete process.env.GOOGLE_API_KEY;
+      else process.env.GOOGLE_API_KEY = prevGoogle;
+    }
+  });
+
 });

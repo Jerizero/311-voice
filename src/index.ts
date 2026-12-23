@@ -5,7 +5,7 @@ import { Command } from 'commander';
 import { ConversationManager, parseDraftCommand } from './conversation/manager.js';
 import { getAllTemplates } from './complaints/templates/index.js';
 import { promptLabel } from './conversation/prompt-label.js';
-import { loadEnv } from './utils/env.js';
+import { loadEnv, resolveGeminiApiKey } from './utils/env.js';
 
 const program = new Command();
 
@@ -75,15 +75,19 @@ Commands:
 async function main() {
   loadEnv();
 
-  // Check for API key
-  if (!process.env.GEMINI_API_KEY && !process.env.GOOGLE_API_KEY) {
-    console.error('\n❌ GEMINI_API_KEY environment variable not set.');
-    console.error('   Copy .env.example to .env and set GEMINI_API_KEY,');
-    console.error('   or run: export GEMINI_API_KEY=your_key_here\n');
-    process.exit(1);
-  }
+  const keyStatus = resolveGeminiApiKey();
 
   console.log(WELCOME);
+
+  if (!keyStatus.apiKey) {
+    const reasonText =
+      keyStatus.reason === 'placeholder'
+        ? 'GEMINI_API_KEY is still set to a placeholder value.'
+        : 'No GEMINI_API_KEY or GOOGLE_API_KEY configured.';
+    console.warn(
+      `⚠️  ${reasonText} Local and tracking commands work now; set a valid GEMINI_API_KEY in .env (or export GEMINI_API_KEY) for natural-language filing.\n`
+    );
+  }
 
   if (!options.browser) {
     console.log('(Browser submission disabled - complaints will be saved locally)\n');

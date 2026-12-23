@@ -22,6 +22,7 @@ import { findCandidates, getStatusByUniqueKey, type TrackedSR } from '../trackin
 import { extractCrossStreets } from '../geo/nyc-geocoder.js';
 import type { ComplaintData } from '../complaints/types.js';
 import { logger } from '../utils/logger.js';
+import { resolveGeminiApiKey } from '../utils/env.js';
 
 /** Parse an NYC 311 SR reference (311-XXXXXXXX) or a bare digit run. */
 function parseServiceRequestNumber(text: string): string | null {
@@ -119,25 +120,15 @@ export function parseJsonResponse<T>(text: string): T | null {
 }
 
 export class ConversationManager {
-  private generateFn: GenerateFn;
+  private generateFn?: GenerateFn;
+  private apiKey?: string;
+  private genAI?: GoogleGenerativeAI;
   private state: ConversationState;
   private useBrowser: boolean;
 
   constructor(apiKey?: string, useBrowser = true, generateFn?: GenerateFn) {
-    if (generateFn) {
-      this.generateFn = generateFn;
-    } else {
-      const key = apiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-      if (!key) {
-        throw new Error('GEMINI_API_KEY or GOOGLE_API_KEY environment variable required');
-      }
-      const genAI = new GoogleGenerativeAI(key);
-      this.generateFn = async (prompt: string) => {
-        const model = genAI.getGenerativeModel({ model: MODEL_NAME });
-        const result = await model.generateContent(prompt);
-        return result.response.text();
-      };
-    }
+    this.apiKey = apiKey;
+    this.generateFn = generateFn;
     this.useBrowser = useBrowser;
     this.state = {
       currentComplaint: null,
@@ -150,7 +141,26 @@ export class ConversationManager {
   }
 
   private async generate(prompt: string): Promise<string> {
-    return this.generateFn(prompt);
+    if (this.generateFn) {
+      return this.generateFn(prompt);
+    }
+    if (!this.genAI) {
+      const resolved = resolveGeminiApiKey(this.apiKey);
+      if (!resolved.apiKey) {
+        if (resolved.reason === 'placeholder') {
+          throw new Error(
+            'GEMINI_API_KEY is still set to a placeholder value. Replace it in .env or export a valid GEMINI_API_KEY (or GOOGLE_API_KEY) to file complaints in natural language.'
+          );
+        }
+        throw new Error(
+          'GEMINI_API_KEY or GOOGLE_API_KEY environment variable required. Copy .env.example to .env and set GEMINI_API_KEY, or export GEMINI_API_KEY to file complaints in natural language.'
+        );
+      }
+      this.genAI = new GoogleGenerativeAI(resolved.apiKey);
+    }
+    const model = this.genAI.getGenerativeModel({ model: MODEL_NAME });
+    const result = await model.generateContent(prompt);
+    return result.response.text();
   }
 
   async processMessage(userMessage: string): Promise<string> {
