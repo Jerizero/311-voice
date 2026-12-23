@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
-import { createInterface } from 'node:readline';
 import { Command } from 'commander';
-import { ConversationManager, parseDraftCommand } from './conversation/manager.js';
+import { ConversationManager } from './conversation/manager.js';
 import { getAllTemplates } from './complaints/templates/index.js';
-import { promptLabel } from './conversation/prompt-label.js';
+import { runRepl } from './cli/repl.js';
+import { closeDb } from './storage/db.js';
 import { loadEnv } from './utils/env.js';
 
 const program = new Command();
@@ -91,123 +91,18 @@ async function main() {
 
   const manager = new ConversationManager(undefined, options.browser);
 
-  const rl = createInterface({
+  await runRepl({
+    manager,
     input: process.stdin,
     output: process.stdout,
+    errorOutput: process.stderr,
+    helpText: HELP,
+    onClose: closeDb,
   });
-
-  const prompt = () => {
-    rl.question('\n' + promptLabel(manager.getState()), async (input) => {
-      const trimmed = input.trim();
-
-      if (!trimmed) {
-        prompt();
-        return;
-      }
-
-      const cmd = trimmed.toLowerCase();
-
-      if (cmd === 'quit' || cmd === 'exit') {
-        console.log('\nGoodbye!\n');
-        rl.close();
-        process.exit(0);
-      }
-
-      // Direct commands bypass the LLM for speed and reliability. Only exact one-word
-      // inputs count, so a description that mentions "help" still reaches the LLM.
-      const state = manager.getState();
-      const gathering =
-        state.currentComplaint !== null && !state.awaitingConfirmation && !state.awaitingSubmissionNumber;
-      const midComplaint = gathering || state.awaitingConfirmation || state.awaitingSubmissionNumber;
-
-      if (cmd === 'help' || cmd === '?') {
-        console.log(HELP);
-        prompt();
-        return;
-      }
-
-      // Confirmation and SR-number steps already handle "cancel" (the SR step keeps
-      // the draft), so only the gathering step needs it here.
-      if (gathering && cmd === 'cancel') {
-        manager.reset();
-        console.log('\nDropped. What would you like to report?');
-        prompt();
-        return;
-      }
-
-      const draftCmd = parseDraftCommand(trimmed);
-      const isUnlinkCmd = cmd === 'unlink' || cmd.startsWith('unlink ');
-
-      if (midComplaint && (cmd === 'track' || cmd === 'history' || isUnlinkCmd || draftCmd?.type === 'resume')) {
-        console.log(`\nFinish this complaint first, or type cancel. (${promptLabel(state).slice(0, -2)})`);
-        prompt();
-        return;
-      }
-
-      if (isUnlinkCmd) {
-        const match = trimmed.match(/^unlink\s+#?(\d+)$/i);
-        if (!match) {
-          console.log('\nUsage: unlink <id> (e.g. "unlink 1"). Type "history" to see complaint IDs.');
-        } else {
-          console.log('\n' + manager.unlinkComplaint(Number(match[1])));
-        }
-        prompt();
-        return;
-      }
-
-      if (cmd === 'track') {
-        try {
-          console.log('\n' + (await manager.trackComplaints()));
-        } catch (error) {
-          console.error('\n❌ Error:', error instanceof Error ? error.message : 'unknown');
-        }
-        prompt();
-        return;
-      }
-
-      if (cmd === 'history') {
-        console.log('\n' + manager.showHistory());
-        prompt();
-        return;
-      }
-
-      if (draftCmd) {
-        if (draftCmd.type === 'usage') {
-          console.log('\n' + draftCmd.message);
-        } else if (draftCmd.type === 'resume') {
-          try {
-            console.log('\n' + (await manager.resumeDraft(draftCmd.id)));
-          } catch (error) {
-            console.error('\n❌ Error:', error instanceof Error ? error.message : 'unknown');
-          }
-        } else if (draftCmd.type === 'log') {
-          console.log('\n' + manager.logDraftSubmission(draftCmd.id, draftCmd.srInput));
-        } else if (draftCmd.type === 'delete') {
-          console.log('\n' + manager.deleteDraft(draftCmd.id));
-        }
-        prompt();
-        return;
-      }
-
-      try {
-        const response = await manager.processMessage(trimmed);
-        console.log('\n' + response);
-      } catch (error) {
-        if (error instanceof Error) {
-          console.error('\n❌ Error:', error.message);
-        } else {
-          console.error('\n❌ An unexpected error occurred');
-        }
-      }
-
-      prompt();
-    });
-  };
-
-  prompt();
 }
 
 main().catch((error) => {
+  closeDb();
   console.error('\n❌', error instanceof Error ? error.message : 'unexpected error');
-  process.exit(1);
+  process.exitCode = 1;
 });
