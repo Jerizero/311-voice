@@ -48,7 +48,7 @@ click. Paste back the SR number and I'll track its status for you.
 
 ${wrap('Types: ' + getAllTemplates().map((t) => t.displayName.toLowerCase()).join(' · '), 76)}
 
-Commands: "history" · "resume" · "log" · "delete" · "track" · "unlink <id>" · "help" · "cancel" · "quit"
+Commands: "history" · "resume [id]" · "edit [id]" · "log <id> <sr>" · "delete <id>" · "track" · "unlink <id>" · "help" · "cancel" · "quit"
 `;
 
 const HELP = `
@@ -63,6 +63,7 @@ How this works:
 Commands:
   history          list your complaints and their status
   resume [id]      reopen a saved draft to finish filing
+  edit [id]        review and update a saved draft before filing
   log <id> <sr>    attach an SR number to a saved draft
   delete <id>      remove a saved draft
   track            check filed complaints against NYC Open Data
@@ -135,10 +136,21 @@ async function main() {
         return;
       }
 
-      const draftCmd = parseDraftCommand(trimmed);
+      const draftCmd = parseDraftCommand(trimmed, { idle: !midComplaint });
       const isUnlinkCmd = cmd === 'unlink' || cmd.startsWith('unlink ');
+      const isEditForCurrent =
+        draftCmd?.type === 'edit' &&
+        draftCmd.id === undefined &&
+        (state.awaitingConfirmation || state.awaitingSubmissionNumber);
 
-      if (midComplaint && (cmd === 'track' || cmd === 'history' || isUnlinkCmd || draftCmd?.type === 'resume')) {
+      if (
+        midComplaint &&
+        (cmd === 'track' ||
+          cmd === 'history' ||
+          isUnlinkCmd ||
+          draftCmd?.type === 'resume' ||
+          (draftCmd?.type === 'edit' && !isEditForCurrent))
+      ) {
         console.log(`\nFinish this complaint first, or type cancel. (${promptLabel(state).slice(0, -2)})`);
         prompt();
         return;
@@ -171,7 +183,7 @@ async function main() {
         return;
       }
 
-      if (draftCmd) {
+      if (draftCmd && !isEditForCurrent) {
         if (draftCmd.type === 'usage') {
           console.log('\n' + draftCmd.message);
         } else if (draftCmd.type === 'resume') {
@@ -180,6 +192,8 @@ async function main() {
           } catch (error) {
             console.error('\n❌ Error:', error instanceof Error ? error.message : 'unknown');
           }
+        } else if (draftCmd.type === 'edit') {
+          console.log('\n' + manager.editDraft(draftCmd.id));
         } else if (draftCmd.type === 'log') {
           console.log('\n' + manager.logDraftSubmission(draftCmd.id, draftCmd.srInput));
         } else if (draftCmd.type === 'delete') {

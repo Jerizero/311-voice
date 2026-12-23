@@ -850,4 +850,138 @@ describe('ConversationManager', () => {
     }
   });
 
+  it('parseDraftCommand handles edit commands and idle usage guidance without breaking natural language', () => {
+    assert.deepEqual(parseDraftCommand('edit'), { type: 'edit' });
+    assert.deepEqual(parseDraftCommand('EDIT #3'), { type: 'edit', id: 3 });
+    assert.equal(parseDraftCommand('edit abc'), null);
+    assert.equal(parseDraftCommand('edit 0'), null);
+
+    // Idle mode returns targeted usage guidance for bare/malformed draft commands
+    assert.equal(parseDraftCommand('log', { idle: true })?.type, 'usage');
+    assert.equal(parseDraftCommand('log 3', { idle: true })?.type, 'usage');
+    assert.equal(parseDraftCommand('log 0', { idle: true })?.type, 'usage');
+    assert.equal(parseDraftCommand('delete', { idle: true })?.type, 'usage');
+    assert.equal(parseDraftCommand('delete abc', { idle: true })?.type, 'usage');
+    assert.equal(parseDraftCommand('resume 0', { idle: true })?.type, 'usage');
+    assert.equal(parseDraftCommand('resume abc', { idle: true })?.type, 'usage');
+    assert.equal(parseDraftCommand('edit 0', { idle: true })?.type, 'usage');
+    assert.equal(parseDraftCommand('edit abc', { idle: true })?.type, 'usage');
+
+    // Idle mode routes digit-bearing malformed SR tokens to logDraftSubmission
+    const badSrCmd = parseDraftCommand('log 3 311-123', { idle: true });
+    assert.deepEqual(badSrCmd, { type: 'log', id: 3, srInput: '311-123' });
+
+    const draft = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
+    const mgr = new ConversationManager(undefined, false, () => {
+      throw new Error('generateFn should not be called');
+    });
+    const parsedForDraft = parseDraftCommand(`log ${draft.id} 311-123`, { idle: true });
+    assert.equal(parsedForDraft?.type, 'log');
+    if (parsedForDraft?.type === 'log') {
+      const err = mgr.logDraftSubmission(parsedForDraft.id, parsedForDraft.srInput);
+      assert.ok(err.toLowerCase().includes('invalid sr'), `got: ${err}`);
+    }
+
+    // Natural-language phrases still fall through to processMessage even when idle
+    assert.equal(parseDraftCommand('log blocking sidewalk', { idle: true }), null);
+    assert.equal(parseDraftCommand('log 3 feet', { idle: true }), null);
+    assert.equal(parseDraftCommand('log 3 feet wide', { idle: true }), null);
+    assert.equal(parseDraftCommand('delete that', { idle: true }), null);
+    assert.equal(parseDraftCommand('resume later', { idle: true }), null);
+    assert.equal(parseDraftCommand('edit later', { idle: true }), null);
+  });
+
+  it('multi-draft lists from resumeDraft and editDraft include location and creation date', async () => {
+    const first = createComplaint('pothole', { location: '100 Main St', surface: 'Street/roadway' });
+    const second = createComplaint('pothole', { location: '200 Broadway', surface: 'Crosswalk' });
+    const noLoc = createComplaint('graffiti', {});
+    const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+
+    const resumeList = await mgr.resumeDraft();
+    const editList = mgr.editDraft();
+    const firstDate = first.createdAt.toLocaleDateString();
+    const secondDate = second.createdAt.toLocaleDateString();
+
+    for (const output of [resumeList, editList]) {
+      assert.ok(output.includes(`#${first.id} - Pothole - 100 Main St (${firstDate})`), `got: ${output}`);
+      assert.ok(output.includes(`#${second.id} - Pothole - 200 Broadway (${secondDate})`), `got: ${output}`);
+      assert.ok(output.includes(`#${noLoc.id} - Graffiti (${noLoc.createdAt.toLocaleDateString()})`), `got: ${output}`);
+    }
+    assert.ok(resumeList.includes('resume <id>'));
+    assert.ok(editList.includes('edit <id>'));
+  });
+
+  it('editDraft loads confirmation, updates the existing draft in place, and preserves drafts on cancel', async () => {
+    const gen = mockGenerate([JSON.stringify({ address: '789 Oak Ave' })]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    assert.ok(mgr.editDraft().toLowerCase().includes('no saved drafts'));
+    assert.ok(mgr.editDraft(999).toLowerCase().includes('not found'));
+
+    const filed = createComplaint('pothole', { location: '100 Main St', surface: 'Street/roadway' });
+    updateComplaint(filed.id!, {
+      status: 'submitted',
+      confirmationNumber: '311-11111111',
+      submittedAt: new Date(),
+    });
+    assert.ok(mgr.editDraft(filed.id!).toLowerCase().includes('already filed'));
+
+    const draft = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
+
+    // Editing without ID opens the sole draft; cancelling does NOT delete it
+    const summary = mgr.editDraft();
+    assert.ok(summary.includes('123 Main Street'), `got: ${summary}`);
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+    assert.equal(mgr.getState().currentComplaint?.id, draft.id);
+
+    const cancelled = await mgr.processMessage('cancel');
+    assert.ok(cancelled.toLowerCase().includes('cancelled'));
+    assert.ok(getComplaint(draft.id!) !== null);
+    assert.equal(getComplaint(draft.id!)?.status, 'draft');
+
+    // Editing by ID applies field changes and updates the same row on yes
+    mgr.editDraft(draft.id!);
+    await mgr.processMessage('edit');
+    const updatedSummary = await mgr.processMessage('Change address to 789 Oak Ave');
+    assert.ok(updatedSummary.includes('789 Oak Ave'), `got: ${updatedSummary}`);
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+
+    const handoff = await mgr.processMessage('yes');
+    assert.ok(handoff.toLowerCase().includes('ready to file'), `got: ${handoff}`);
+    assert.equal(mgr.getState().awaitingSubmissionNumber, true);
+    assert.equal(mgr.getState().pendingComplaintId, draft.id);
+
+    const allDrafts = listComplaints({ status: 'draft' });
+    assert.equal(allDrafts.length, 1);
+    assert.equal(allDrafts[0].id, draft.id);
+    assert.equal(allDrafts[0].fields.address, '789 Oak Ave');
+    assert.equal(allDrafts[0].fields.locationType, 'Sidewalk');
+  });
+
+  it('typing edit while awaiting an SR number enters the edit flow for pendingComplaintId', async () => {
+    const draft = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
+    const gen = mockGenerate([JSON.stringify({ address: '555 Park Ave' })]);
+    const mgr = new ConversationManager(undefined, false, gen);
+
+    await mgr.resumeDraft(draft.id!);
+    assert.equal(mgr.getState().awaitingSubmissionNumber, true);
+    assert.equal(mgr.getState().pendingComplaintId, draft.id);
+
+    const summary = await mgr.processMessage('edit');
+    assert.ok(summary.includes('123 Main Street'), `got: ${summary}`);
+    assert.equal(mgr.getState().awaitingSubmissionNumber, false);
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+    assert.equal(mgr.getState().currentComplaint?.id, draft.id);
+    assert.ok(getComplaint(draft.id!) !== null);
+
+    await mgr.processMessage('edit');
+    await mgr.processMessage('Actually 555 Park Ave');
+    const handoff = await mgr.processMessage('yes');
+    assert.ok(handoff.toLowerCase().includes('ready to file'));
+    assert.equal(mgr.getState().awaitingSubmissionNumber, true);
+    assert.equal(mgr.getState().pendingComplaintId, draft.id);
+    assert.equal(listComplaints({ status: 'draft' }).length, 1);
+    assert.equal(getComplaint(draft.id!)?.fields.address, '555 Park Ave');
+  });
+
 });
