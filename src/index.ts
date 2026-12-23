@@ -6,6 +6,7 @@ import { ConversationManager, parseDraftCommand } from './conversation/manager.j
 import { getAllTemplates } from './complaints/templates/index.js';
 import { promptLabel } from './conversation/prompt-label.js';
 import { loadEnv } from './utils/env.js';
+import { formatUserError } from './utils/errors.js';
 
 const program = new Command();
 
@@ -144,60 +145,34 @@ async function main() {
         return;
       }
 
-      if (isUnlinkCmd) {
-        const match = trimmed.match(/^unlink\s+#?(\d+)$/i);
-        if (!match) {
-          console.log('\nUsage: unlink <id> (e.g. "unlink 1"). Type "history" to see complaint IDs.');
-        } else {
-          console.log('\n' + manager.unlinkComplaint(Number(match[1])));
-        }
-        prompt();
-        return;
-      }
-
-      if (cmd === 'track') {
-        try {
-          console.log('\n' + (await manager.trackComplaints()));
-        } catch (error) {
-          console.error('\n❌ Error:', error instanceof Error ? error.message : 'unknown');
-        }
-        prompt();
-        return;
-      }
-
-      if (cmd === 'history') {
-        console.log('\n' + manager.showHistory());
-        prompt();
-        return;
-      }
-
-      if (draftCmd) {
-        if (draftCmd.type === 'usage') {
-          console.log('\n' + draftCmd.message);
-        } else if (draftCmd.type === 'resume') {
-          try {
-            console.log('\n' + (await manager.resumeDraft(draftCmd.id)));
-          } catch (error) {
-            console.error('\n❌ Error:', error instanceof Error ? error.message : 'unknown');
-          }
-        } else if (draftCmd.type === 'log') {
-          console.log('\n' + manager.logDraftSubmission(draftCmd.id, draftCmd.srInput));
-        } else if (draftCmd.type === 'delete') {
-          console.log('\n' + manager.deleteDraft(draftCmd.id));
-        }
-        prompt();
-        return;
-      }
-
       try {
-        const response = await manager.processMessage(trimmed);
-        console.log('\n' + response);
-      } catch (error) {
-        if (error instanceof Error) {
-          console.error('\n❌ Error:', error.message);
+        if (isUnlinkCmd) {
+          const match = trimmed.match(/^unlink\s+#?(\d+)$/i);
+          if (!match) {
+            console.log('\nUsage: unlink <id> (e.g. "unlink 1"). Type "history" to see complaint IDs.');
+          } else {
+            console.log('\n' + manager.unlinkComplaint(Number(match[1])));
+          }
+        } else if (cmd === 'track') {
+          console.log('\n' + (await manager.trackComplaints()));
+        } else if (cmd === 'history') {
+          console.log('\n' + manager.showHistory());
+        } else if (draftCmd) {
+          if (draftCmd.type === 'usage') {
+            console.log('\n' + draftCmd.message);
+          } else if (draftCmd.type === 'resume') {
+            console.log('\n' + (await manager.resumeDraft(draftCmd.id)));
+          } else if (draftCmd.type === 'log') {
+            console.log('\n' + manager.logDraftSubmission(draftCmd.id, draftCmd.srInput));
+          } else if (draftCmd.type === 'delete') {
+            console.log('\n' + manager.deleteDraft(draftCmd.id));
+          }
         } else {
-          console.error('\n❌ An unexpected error occurred');
+          const response = await manager.processMessage(trimmed);
+          console.log('\n' + response);
         }
+      } catch (error) {
+        console.error('\n❌ ' + formatUserError(error));
       }
 
       prompt();
@@ -208,6 +183,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error('\n❌', error instanceof Error ? error.message : 'unexpected error');
+  console.error('\n❌ ' + formatUserError(error));
   process.exit(1);
 });

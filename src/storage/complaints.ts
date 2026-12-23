@@ -1,5 +1,6 @@
 import { getDb } from './db.js';
 import type { ComplaintData, ComplaintType, ComplaintStatus } from '../complaints/types.js';
+import { logger } from '../utils/logger.js';
 
 interface DbComplaint {
   id: number;
@@ -17,12 +18,29 @@ interface DbComplaint {
   nyc_checked_at: string | null;
 }
 
+function parseComplaintFields(
+  raw: string,
+  complaintId: number
+): Record<string, string | boolean | null> {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, string | boolean | null>;
+    }
+    logger.debug(`  → Complaint #${complaintId} has non-object fields JSON; falling back to {}`);
+    return {};
+  } catch (error) {
+    logger.debug(`  → Failed to parse fields JSON for complaint #${complaintId}; falling back to {}:`, error);
+    return {};
+  }
+}
+
 function toComplaintData(row: DbComplaint): ComplaintData {
   return {
     id: row.id,
     type: row.type as ComplaintType,
     status: row.status as ComplaintStatus,
-    fields: JSON.parse(row.fields),
+    fields: parseComplaintFields(row.fields, row.id),
     confirmationNumber: row.confirmation_number,
     createdAt: new Date(row.created_at),
     submittedAt: row.submitted_at ? new Date(row.submitted_at) : null,
@@ -37,13 +55,20 @@ function toComplaintData(row: DbComplaint): ComplaintData {
 
 export function createComplaint(
   type: ComplaintType,
-  fields: Record<string, string | boolean | null>
+  fields: Record<string, string | boolean | null>,
+  metadata?: { latitude?: number; longitude?: number; borough?: string }
 ): ComplaintData {
   const stmt = getDb().prepare(`
-    INSERT INTO complaints (type, status, fields)
-    VALUES (?, 'draft', ?)
+    INSERT INTO complaints (type, status, fields, latitude, longitude, borough)
+    VALUES (?, 'draft', ?, ?, ?, ?)
   `);
-  const result = stmt.run(type, JSON.stringify(fields));
+  const result = stmt.run(
+    type,
+    JSON.stringify(fields),
+    metadata?.latitude ?? null,
+    metadata?.longitude ?? null,
+    metadata?.borough ?? null
+  );
 
   return getComplaint(result.lastInsertRowid as number)!;
 }

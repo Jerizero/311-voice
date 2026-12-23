@@ -128,6 +128,17 @@ describe('database POSIX permissions', () => {
     assert.equal(row.ok, 1);
     assert.equal(existsSync(':memory:'), false);
   });
+
+  it('configures a 5,000 ms busy_timeout on getDb, initDb, and initTestDb', () => {
+    const fakeHome = makeTempDir();
+    process.env.HOME = fakeHome;
+    assert.equal(getDb().pragma('busy_timeout', { simple: true }), 5_000);
+
+    const customDb = join(makeTempDir(), 'busy-timeout.db');
+    assert.equal(initDb(customDb).pragma('busy_timeout', { simple: true }), 5_000);
+
+    assert.equal(initTestDb().pragma('busy_timeout', { simple: true }), 5_000);
+  });
 });
 
 describe('database schema and reset', () => {
