@@ -928,4 +928,18 @@ describe('ConversationManager', () => {
     assert.deepEqual(listComplaints({ status: 'draft' }).map((d) => d.id), [savedId]);
   });
 
+  it('tags errors thrown from generate() as Gemini so formatUserError uses Gemini-specific guidance', async () => {
+    const { formatUserError } = await import('../../src/utils/errors.js');
+    const mgr = new ConversationManager(undefined, false, async () => {
+      throw Object.assign(new Error('Forbidden'), { status: 403 });
+    });
+    let caught: unknown;
+    try {
+      await mgr.processMessage('Ice on sidewalk at 123 Main Street');
+    } catch (error) {
+      caught = error;
+    }
+    assert.ok(formatUserError(caught).includes('GEMINI_API_KEY'));
+  });
+
 });

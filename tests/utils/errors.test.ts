@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatUserError } from '../../src/utils/errors.js';
+import { formatUserError, tagErrorService } from '../../src/utils/errors.js';
 
 describe('formatUserError', () => {
   it('maps HTTP 401, 403, 404, 429, and 5xx errors to plain-language guidance', () => {
@@ -14,6 +14,35 @@ describe('formatUserError', () => {
     assert.ok(formatUserError(Object.assign(new Error('Model not found'), { status: 404 })).toLowerCase().includes('not found'));
     assert.ok(formatUserError(Object.assign(new Error('[429 Too Many Requests]'), { status: 429 })).toLowerCase().includes('rate limit'));
     assert.ok(formatUserError(Object.assign(new Error('[503 Service Unavailable]'), { status: 503 })).toLowerCase().includes('temporarily unavailable'));
+  });
+
+  it('preserves missing API key guidance instead of falling back to a generic error', () => {
+    const msg = formatUserError(new Error('GEMINI_API_KEY or GOOGLE_API_KEY environment variable required'));
+    assert.ok(msg.includes('GEMINI_API_KEY') && msg.includes('GOOGLE_API_KEY'), `got: ${msg}`);
+    assert.ok(!msg.includes('Something went wrong'), `got: ${msg}`);
+  });
+
+  it('uses Gemini wording only for Gemini-origin errors and neutral wording for other services', () => {
+    const nyc403 = formatUserError(new Error('NYC Open Data error: 403 Forbidden'));
+    assert.ok(!nyc403.includes('Gemini') && !nyc403.includes('GEMINI_API_KEY'), `got: ${nyc403}`);
+    assert.ok(nyc403.toLowerCase().includes('service'), `got: ${nyc403}`);
+
+    const nyc404 = formatUserError(new Error('NYC Open Data error: 404 Not Found'));
+    assert.ok(!nyc404.includes('Gemini'), `got: ${nyc404}`);
+    assert.ok(nyc404.toLowerCase().includes('not found'), `got: ${nyc404}`);
+
+    const nyc429 = formatUserError(new Error('NYC Geosearch error: 429 Too Many Requests'));
+    assert.ok(!nyc429.includes('Gemini'), `got: ${nyc429}`);
+    assert.ok(nyc429.toLowerCase().includes('rate limit'), `got: ${nyc429}`);
+
+    const gemini403 = formatUserError(tagErrorService(Object.assign(new Error('Forbidden'), { status: 403 }), 'gemini'));
+    assert.ok(gemini403.includes('GEMINI_API_KEY'), `got: ${gemini403}`);
+
+    const gemini404 = formatUserError(tagErrorService(Object.assign(new Error('Not Found'), { status: 404 }), 'gemini'));
+    assert.ok(gemini404.includes('Gemini'), `got: ${gemini404}`);
+
+    const gemini429 = formatUserError(tagErrorService(Object.assign(new Error('Quota exceeded'), { status: 429 }), 'gemini'));
+    assert.ok(gemini429.includes('Gemini'), `got: ${gemini429}`);
   });
 
   it('maps timeout, network, and SQLite errors without leaking raw details', () => {

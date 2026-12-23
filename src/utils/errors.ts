@@ -4,6 +4,15 @@ const NETWORK_CODES = new Set([
   'ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'EPIPE', 'UND_ERR_SOCKET',
 ]);
 const TIMEOUT_CODES = new Set(['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT']);
+const errorServices = new WeakMap<object, 'gemini'>();
+
+/** Tag an error as originating from a specific external service (e.g. Gemini). */
+export function tagErrorService<T>(error: T, service: 'gemini'): T {
+  if (typeof error === 'object' && error !== null) {
+    errorServices.set(error, service);
+  }
+  return error;
+}
 
 interface ErrorLike {
   name?: unknown;
@@ -16,6 +25,13 @@ interface ErrorLike {
 
 const asRecord = (v: unknown): ErrorLike | null =>
   typeof v === 'object' && v !== null ? (v as ErrorLike) : null;
+
+function isGeminiError(error: unknown, name: string, message: string): boolean {
+  if (typeof error === 'object' && error !== null && errorServices.get(error) === 'gemini') {
+    return true;
+  }
+  return name.startsWith('GoogleGenerativeAI') || /GoogleGenerativeAI|\bGemini\b/i.test(message);
+}
 
 function extractCode(error: unknown): string | undefined {
   const err = asRecord(error);
@@ -52,16 +68,26 @@ export function formatUserError(error: unknown): string {
       ? 'The local complaint database is busy. Wait a moment for any other 311-voice session to finish and try again.'
       : 'Could not access the local complaint database. Check file permissions for ~/.311-voice and try again.';
   }
+  if (/API[_\s-]?KEY.*required/i.test(message)) {
+    return 'Missing Gemini API key. Set GEMINI_API_KEY or GOOGLE_API_KEY in your environment and try again.';
+  }
 
   const status = extractStatus(error, message);
+  const gemini = isGeminiError(error, name, message);
   if (status === 401 || status === 403 || /API[_\s-]?KEY[_\s-]?INVALID|invalid api key/i.test(message)) {
-    return 'Gemini API authentication failed. Check that GEMINI_API_KEY is valid and has access, then try again.';
+    return gemini || /API[_\s-]?KEY[_\s-]?INVALID/i.test(message)
+      ? 'Gemini API authentication failed. Check that GEMINI_API_KEY is valid and has access, then try again.'
+      : 'The service rejected the request due to an authentication or permission error. Please try again later.';
   }
   if (status === 404) {
-    return 'The configured Gemini model or endpoint was not found. Check your API configuration or try again later.';
+    return gemini
+      ? 'The configured Gemini model or endpoint was not found. Check your API configuration or try again later.'
+      : 'The requested service resource was not found. Please try again later.';
   }
   if (status === 429 || /rate limit|too many requests|resource exhausted|quota/i.test(message)) {
-    return 'Gemini API rate limit reached. Wait a moment and try again.';
+    return gemini
+      ? 'Gemini API rate limit reached. Wait a moment and try again.'
+      : 'The service rate limit was reached. Wait a moment and try again.';
   }
   if (status !== undefined && status >= 500 && status < 600) {
     return 'The service is temporarily unavailable. Please wait a moment and try again.';

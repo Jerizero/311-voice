@@ -22,6 +22,7 @@ import { findCandidates, getStatusByUniqueKey, type TrackedSR } from '../trackin
 import { extractCrossStreets } from '../geo/nyc-geocoder.js';
 import type { ComplaintData } from '../complaints/types.js';
 import { logger } from '../utils/logger.js';
+import { tagErrorService } from '../utils/errors.js';
 
 /** Parse an NYC 311 SR reference (311-XXXXXXXX) or a bare digit run. */
 function parseServiceRequestNumber(text: string): string | null {
@@ -201,9 +202,9 @@ export class ConversationManager {
       return await Promise.race([generatePromise, timeoutPromise]);
     } catch (error) {
       if (controller.signal.aborted && (!(error instanceof Error) || error.name !== 'TimeoutError')) {
-        throw makeTimeout(error);
+        throw tagErrorService(makeTimeout(error), 'gemini');
       }
-      throw error;
+      throw tagErrorService(error, 'gemini');
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
