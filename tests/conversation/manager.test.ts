@@ -51,7 +51,6 @@ describe('ConversationManager', () => {
   it('continues gathering fields after partial extraction', async () => {
     const gen = mockGenerate([
       CLASSIFY_SNOW_ICE_PARTIAL,    // classify: snow-ice, address only
-      FOLLOW_UP_LOCATION,           // follow-up question
       EXTRACT_LOCATION_TYPE,        // extract locationType from user response
     ]);
     const mgr = new ConversationManager(undefined, false, gen);
@@ -350,7 +349,7 @@ describe('ConversationManager', () => {
   it('logDraftSubmission and deleteDraft preserve an active gathering session for a new complaint', async () => {
     const saved = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
     const extra = createComplaint('pothole', { address: '456 Broadway' });
-    const gen = mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL, FOLLOW_UP_LOCATION]);
+    const gen = mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL]);
     const mgr = new ConversationManager(undefined, false, gen);
 
     await mgr.processMessage('Snow at 456 Broadway');
@@ -641,8 +640,8 @@ describe('ConversationManager', () => {
           address: '123 Main Street',
           locationType: '   ',
         },
+        followUpQuestion: FOLLOW_UP_LOCATION,
       }),
-      FOLLOW_UP_LOCATION,
     ]);
     const mgr = new ConversationManager(undefined, false, gen);
 
@@ -656,11 +655,8 @@ describe('ConversationManager', () => {
   it('ignores blank, null, and non-object extracted payloads during follow-up without overwriting valid fields', async () => {
     const gen = mockGenerate([
       CLASSIFY_SNOW_ICE_PARTIAL,
-      FOLLOW_UP_LOCATION,
       JSON.stringify({ address: '   ', locationType: '' }),
-      FOLLOW_UP_LOCATION,
       JSON.stringify(['not', 'an', 'object']),
-      FOLLOW_UP_LOCATION,
       JSON.stringify({ address: null, locationType: 'Sidewalk' }),
     ]);
     const mgr = new ConversationManager(undefined, false, gen);
@@ -848,6 +844,173 @@ describe('ConversationManager', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it('completes a 3-turn residential noise filing in exactly 3 LLM calls using inline followUpQuestion', async () => {
+    const responses = [
+      JSON.stringify({
+        complaintType: 'noise-residential',
+        confidence: 0.95,
+        extractedFields: {},
+        needsClarification: false,
+        followUpQuestion: '  What is the address where the noise is coming from?  ',
+      }),
+      JSON.stringify({
+        address: '420 West 42nd Street',
+        followUpQuestion: 'What type of noise is it? Options: Loud music/party, Banging/pounding, Loud talking, Construction',
+      }),
+      JSON.stringify({
+        noiseType: 'Loud music/party',
+        followUpQuestion: 'This should be ignored once all required fields exist',
+      }),
+    ];
+    let callCount = 0;
+    const promptsSeen: string[] = [];
+    const countingGen = async (prompt: string) => {
+      promptsSeen.push(prompt);
+      const next = responses[callCount++];
+      if (next === undefined) {
+        throw new Error(`Unexpected extra LLM call #${callCount}`);
+      }
+      return next;
+    };
+
+    const mgr = new ConversationManager(undefined, false, countingGen);
+
+    const turn1 = await mgr.processMessage('There is loud noise coming from my neighbor');
+    assert.equal(callCount, 1);
+    assert.equal(turn1, 'What is the address where the noise is coming from?');
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+    assert.equal(mgr.getState().gatheredFields.followUpQuestion, undefined);
+
+    const turn2 = await mgr.processMessage('420 West 42nd Street');
+    assert.equal(callCount, 2);
+    assert.equal(
+      turn2,
+      'What type of noise is it? Options: Loud music/party, Banging/pounding, Loud talking, Construction'
+    );
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+    assert.equal(mgr.getState().gatheredFields.followUpQuestion, undefined);
+    // Extraction prompt should include recent conversation context
+    assert.ok(promptsSeen[1].includes('There is loud noise coming from my neighbor'));
+
+    const turn3 = await mgr.processMessage('Loud music and a party');
+    assert.equal(callCount, 3);
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+    assert.deepEqual(mgr.getState().gatheredFields, {
+      address: '420 West 42nd Street',
+      noiseType: 'Loud music/party',
+    });
+    assert.ok(!('followUpQuestion' in mgr.getState().gatheredFields));
+    assert.ok(!turn3.includes('This should be ignored'));
+    assert.ok(!turn3.includes('followUpQuestion'));
+    assert.ok(turn3.includes('420 West 42nd Street'));
+    assert.ok(turn3.includes('Loud music/party'));
+  });
+
+  it('falls back deterministically without a second LLM call when followUpQuestion is omitted, blank, or non-string', async () => {
+    const responses = [
+      // Turn 1: classification omits followUpQuestion
+      JSON.stringify({
+        complaintType: 'snow-ice',
+        confidence: 0.9,
+        extractedFields: { address: '456 Broadway' },
+      }),
+      // Turn 2: extraction returns whitespace-only followUpQuestion
+      JSON.stringify({
+        followUpQuestion: '   \n\t  ',
+      }),
+      // Turn 3: extraction returns non-string followUpQuestion
+      JSON.stringify({
+        followUpQuestion: 42,
+      }),
+      // Turn 4: extraction completes required fields
+      EXTRACT_LOCATION_TYPE,
+    ];
+    let callCount = 0;
+    const countingGen = async (_prompt: string) => {
+      const next = responses[callCount++];
+      if (next === undefined) {
+        throw new Error(`Unexpected extra LLM call #${callCount}`);
+      }
+      return next;
+    };
+
+    const mgr = new ConversationManager(undefined, false, countingGen);
+
+    const turn1 = await mgr.processMessage('Snow at 456 Broadway');
+    assert.equal(callCount, 1);
+    assert.ok(turn1.includes('Location type'), `got: ${turn1}`);
+    assert.ok(turn1.includes('Sidewalk'), `got: ${turn1}`);
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+
+    const turn2 = await mgr.processMessage('not sure yet');
+    assert.equal(callCount, 2);
+    assert.ok(turn2.includes('Location type'), `got: ${turn2}`);
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+
+    const turn3 = await mgr.processMessage('still checking');
+    assert.equal(callCount, 3);
+    assert.ok(turn3.includes('Location type'), `got: ${turn3}`);
+    assert.equal(mgr.getState().awaitingConfirmation, false);
+
+    const turn4 = await mgr.processMessage('Sidewalk');
+    assert.equal(callCount, 4);
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+    assert.ok(turn4.includes('456 Broadway'));
+    assert.ok(turn4.includes('Sidewalk'));
+  });
+
+  it('ignores followUpQuestion when all required fields exist and never stores it in gatheredFields', async () => {
+    const responses = [
+      JSON.stringify({
+        complaintType: 'snow-ice',
+        confidence: 0.95,
+        extractedFields: {
+          address: '123 Main Street',
+          locationType: 'Sidewalk',
+          followUpQuestion: 'Leaked inside extractedFields',
+        },
+        followUpQuestion: 'Should not be shown on complete classification',
+      }),
+      JSON.stringify({
+        address: '789 Oak Ave',
+        followUpQuestion: 'Should not be shown on edit turn',
+      }),
+    ];
+    let callCount = 0;
+    const countingGen = async (_prompt: string) => {
+      const next = responses[callCount++];
+      if (next === undefined) {
+        throw new Error(`Unexpected extra LLM call #${callCount}`);
+      }
+      return next;
+    };
+
+    const mgr = new ConversationManager(undefined, false, countingGen);
+
+    const initial = await mgr.processMessage('Ice on sidewalk at 123 Main Street');
+    assert.equal(callCount, 1);
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+    assert.deepEqual(mgr.getState().gatheredFields, {
+      address: '123 Main Street',
+      locationType: 'Sidewalk',
+    });
+    assert.ok(!('followUpQuestion' in mgr.getState().gatheredFields));
+    assert.ok(!initial.includes('Should not be shown'));
+    assert.ok(!initial.includes('Leaked inside extractedFields'));
+
+    await mgr.processMessage('edit');
+    const edited = await mgr.processMessage('Actually 789 Oak Ave');
+    assert.equal(callCount, 2);
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+    assert.deepEqual(mgr.getState().gatheredFields, {
+      address: '789 Oak Ave',
+      locationType: 'Sidewalk',
+    });
+    assert.ok(!('followUpQuestion' in mgr.getState().gatheredFields));
+    assert.ok(!edited.includes('Should not be shown'));
+    assert.ok(edited.includes('789 Oak Ave'));
   });
 
 });
