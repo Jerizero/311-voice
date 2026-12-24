@@ -197,6 +197,36 @@ export function getBrowserOpenCommand(
   return { cmd: 'xdg-open', args: [normalizedUrl] };
 }
 
+/**
+ * Dangerous loader, Node runtime, and browser-override variables stripped from
+ * child processes spawned by `openInBrowser` as defense in depth.
+ */
+const STRIPPED_CHILD_ENV_KEYS = new Set<string>([
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES',
+  'DYLD_LIBRARY_PATH',
+  'BROWSER',
+  'NODE_OPTIONS',
+  'NODE_TLS_REJECT_UNAUTHORIZED',
+]);
+
+/**
+ * Build a sanitized copy of `process.env` for spawning OS browser openers,
+ * removing dangerous linker, Node runtime, and browser-override keys.
+ */
+export function sanitizeChildEnv(
+  sourceEnv: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (value !== undefined && !STRIPPED_CHILD_ENV_KEYS.has(key.toUpperCase())) {
+      sanitized[key] = value;
+    }
+  }
+  return sanitized;
+}
+
 export interface OpenInBrowserOptions {
   platform?: NodeJS.Platform;
   spawnFn?: (
@@ -229,7 +259,11 @@ export async function openInBrowser(
     };
 
     try {
-      const child = spawnFn(cmd, args, { detached: true, stdio: 'ignore' });
+      const child = spawnFn(cmd, args, {
+        detached: true,
+        stdio: 'ignore',
+        env: sanitizeChildEnv(),
+      });
       // Keep an error listener attached even after spawn so late child errors cannot crash the CLI.
       child.on('error', (error) => {
         logger.debug('  → Could not open browser:', error);
