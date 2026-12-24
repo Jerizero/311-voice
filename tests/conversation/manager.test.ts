@@ -850,4 +850,91 @@ describe('ConversationManager', () => {
     }
   });
 
+  it('bounds classification prompt history to 6 prior messages and avoids duplicating current user input', async () => {
+    const seenPrompts: string[] = [];
+    const responses: string[] = [];
+    for (let turn = 1; turn <= 10; turn++) {
+      responses.push(
+        JSON.stringify({
+          complaintType: null,
+          confidence: 0.2,
+          needsClarification: true,
+          clarificationQuestion: `clarification-${turn}`,
+        })
+      );
+    }
+    let idx = 0;
+    const mgr = new ConversationManager(undefined, false, async (prompt: string) => {
+      seenPrompts.push(prompt);
+      return responses[idx++];
+    });
+
+    for (let turn = 1; turn <= 10; turn++) {
+      const msg = `user-turn-${turn}`;
+      await mgr.processMessage(msg);
+      const prompt = seenPrompts[turn - 1];
+      const occurrences = prompt.split(msg).length - 1;
+      assert.equal(occurrences, 1, `turn ${turn} duplicated current message`);
+
+      if (turn === 1) {
+        assert.ok(!prompt.includes('Conversation so far:'), 'turn 1 should omit Conversation so far');
+      } else {
+        const match = prompt.match(/Conversation so far:\n([\s\S]*?)\n\nUser's message:/);
+        assert.ok(match, `turn ${turn} should include Conversation so far`);
+        const lines = match[1].split('\n').filter(Boolean);
+        assert.ok(lines.length <= 6, `turn ${turn} had ${lines.length} history lines`);
+        assert.equal(lines.length, Math.min(6, (turn - 1) * 2));
+      }
+    }
+  });
+
+  it('deduplicates consecutive identical user messages after a malformed classification response', async () => {
+    const seenPrompts: string[] = [];
+    const replies = [MALFORMED_RESPONSE, CLASSIFY_SNOW_ICE];
+    let idx = 0;
+    const mgr = new ConversationManager(undefined, false, async (prompt: string) => {
+      seenPrompts.push(prompt);
+      return replies[idx++];
+    });
+
+    const msg = 'Ice on sidewalk at 123 Main Street';
+    await mgr.processMessage(msg);
+    await mgr.processMessage(msg);
+
+    assert.equal(seenPrompts.length, 2);
+    assert.equal(seenPrompts[0].split(msg).length - 1, 1);
+    assert.equal(seenPrompts[1].split(msg).length - 1, 1);
+    assert.ok(!seenPrompts[1].includes('Conversation so far:'), seenPrompts[1]);
+  });
+
+  it('keeps messages empty after reset on skip and SR submission so next complaint has no stale history', async () => {
+    const seenPrompts: string[] = [];
+    const replies = [CLASSIFY_SNOW_ICE, CLASSIFY_SNOW_ICE, CLASSIFY_SNOW_ICE];
+    let idx = 0;
+    const mgr = new ConversationManager(undefined, false, async (prompt: string) => {
+      seenPrompts.push(prompt);
+      return replies[idx++];
+    });
+
+    // Flow 1: complete via skip
+    await mgr.processMessage('Ice on sidewalk at 123 Main Street');
+    await mgr.processMessage('yes');
+    await mgr.processMessage('skip');
+    assert.deepEqual(mgr.getState().messages, []);
+
+    // Flow 2: next complaint starts clean, then completes via SR number
+    await mgr.processMessage('Ice on sidewalk at 456 Oak Ave');
+    assert.ok(!seenPrompts[1].includes('Conversation so far:'), seenPrompts[1]);
+    assert.ok(!seenPrompts[1].includes('saved as a draft'), seenPrompts[1]);
+
+    await mgr.processMessage('yes');
+    await mgr.processMessage('311-00000042');
+    assert.deepEqual(mgr.getState().messages, []);
+
+    // Flow 3: third complaint also starts without stale history
+    await mgr.processMessage('Ice on sidewalk at 789 Pine St');
+    assert.ok(!seenPrompts[2].includes('Conversation so far:'), seenPrompts[2]);
+    assert.ok(!seenPrompts[2].includes('311-00000042'), seenPrompts[2]);
+  });
+
 });

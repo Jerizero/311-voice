@@ -2,24 +2,33 @@ import type { ComplaintTemplate, ConversationMessage } from '../complaints/types
 import { getAllTemplates } from '../complaints/templates/index.js';
 import { hasFieldValue, formatFieldValue } from '../complaints/fields.js';
 
-export function buildClassificationPrompt(userMessage: string, history: ConversationMessage[]): string {
-  const templateInfo = getAllTemplates()
-    .map(t => {
-      const fields = [...t.requiredFields, ...t.optionalFields]
-        .map(f => f.name)
-        .join(', ');
-      return `- ${t.type}: ${t.description} (fields: ${fields})`;
-    })
-    .join('\n');
+const MAX_CLASSIFICATION_HISTORY_MESSAGES = 6;
 
-  const historyText = history.length > 0
-    ? `\nConversation so far:\n${history.map(m => `${m.role}: ${m.content}`).join('\n')}\n`
+const CLASSIFICATION_TEMPLATE_INFO = getAllTemplates()
+  .map(t => {
+    const fields = [...t.requiredFields, ...t.optionalFields]
+      .map(f => f.name)
+      .join(', ');
+    return `- ${t.type}: ${t.description} (fields: ${fields})`;
+  })
+  .join('\n');
+
+export function buildClassificationPrompt(userMessage: string, history: ConversationMessage[]): string {
+  const lastMessage = history.at(-1);
+  const priorHistory =
+    lastMessage?.role === 'user' && lastMessage.content === userMessage
+      ? history.slice(0, -1)
+      : history;
+  const recentHistory = priorHistory.slice(-MAX_CLASSIFICATION_HISTORY_MESSAGES);
+
+  const historyText = recentHistory.length > 0
+    ? `\nConversation so far:\n${recentHistory.map(m => `${m.role}: ${m.content}`).join('\n')}\n`
     : '';
 
   return `You are a NYC 311 complaint assistant. Your job is to help users file complaints.
 
 Available complaint types with their field names:
-${templateInfo}
+${CLASSIFICATION_TEMPLATE_INFO}
 
 ${historyText}
 User's message: "${userMessage}"

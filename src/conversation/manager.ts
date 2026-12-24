@@ -172,7 +172,7 @@ export class ConversationManager {
   }
 
   private async classifyAndStart(userMessage: string): Promise<string> {
-    const prompt = buildClassificationPrompt(userMessage, this.state.messages);
+    const prompt = buildClassificationPrompt(userMessage, this.state.messages.slice(0, -1));
     const responseText = await this.generate(prompt);
 
     const parsed = parseJsonResponse<{
@@ -386,7 +386,6 @@ export class ConversationManager {
         `Run "resume ${id}" to reopen it, "log ${id} <SR>" once filed, or "delete ${id}" to remove it.\n\n` +
         `What else can I help you with?`;
       this.reset();
-      this.state.messages.push({ role: 'assistant', content: message });
       return message;
     }
 
@@ -411,7 +410,6 @@ export class ConversationManager {
       `Type "track" in a day or two to check its status with NYC.\n\n` +
       `What else can I help you with?`;
     this.reset();
-    this.state.messages.push({ role: 'assistant', content: message });
     return message;
   }
 
