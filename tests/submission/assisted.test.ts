@@ -1,10 +1,12 @@
 import { afterEach, describe, it } from 'node:test';
+import { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import {
   validatePortalUrl,
   getBrowserOpenCommand,
+  sanitizeChildEnv,
   openInBrowser,
   formatHandoff,
   extractLocationValue,
@@ -117,6 +119,38 @@ describe('getBrowserOpenCommand', () => {
 });
 
 describe('openInBrowser', () => {
+  const strippedEnvKeys = new Set([
+    'LD_PRELOAD',
+    'LD_LIBRARY_PATH',
+    'DYLD_INSERT_LIBRARIES',
+    'DYLD_LIBRARY_PATH',
+    'BROWSER',
+    'NODE_OPTIONS',
+    'NODE_TLS_REJECT_UNAUTHORIZED',
+  ]);
+  const savedStrippedEnv = new Map<string, string | undefined>();
+
+  beforeEach(() => {
+    savedStrippedEnv.clear();
+    for (const key of Object.keys(process.env)) {
+      if (strippedEnvKeys.has(key.toUpperCase())) {
+        savedStrippedEnv.set(key, process.env[key]);
+        delete process.env[key];
+      }
+    }
+  });
+
+  afterEach(() => {
+    for (const [key, value] of savedStrippedEnv.entries()) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+    savedStrippedEnv.clear();
+  });
+
   it('returns false without spawning for invalid URLs', async () => {
     let called = false;
     const opened = await openInBrowser('https://evil.example.com/', {
@@ -192,6 +226,78 @@ describe('openInBrowser', () => {
     });
 
     assert.equal(opened, false);
+  });
+
+  it('strips dangerous loader, runtime, and browser override env vars before spawning', async () => {
+    const dangerousKeys = [
+      'LD_PRELOAD',
+      'LD_LIBRARY_PATH',
+      'DYLD_INSERT_LIBRARIES',
+      'DYLD_LIBRARY_PATH',
+      'BROWSER',
+      'NODE_OPTIONS',
+      'NODE_TLS_REJECT_UNAUTHORIZED',
+    ] as const;
+
+    const saved = new Map<string, string | undefined>();
+    for (const key of dangerousKeys) {
+      saved.set(key, process.env[key]);
+      process.env[key] = `injected_${key}`;
+    }
+
+    try {
+      const child = new FakeChildProcess();
+      let capturedEnv: NodeJS.ProcessEnv | undefined;
+
+      const opened = await openInBrowser('https://portal.311.nyc.gov', {
+        platform: 'linux',
+        spawnFn: (_cmd, _args, options) => {
+          capturedEnv = options.env;
+          queueMicrotask(() => child.emit('spawn'));
+          return child;
+        },
+      });
+
+      assert.equal(opened, true);
+      assert.ok(capturedEnv, 'expected explicit env object passed to spawnFn');
+      for (const key of dangerousKeys) {
+        assert.equal(capturedEnv[key], undefined, `expected ${key} to be stripped`);
+      }
+      if (process.env.PATH !== undefined) {
+        assert.equal(capturedEnv.PATH, process.env.PATH);
+      }
+    } finally {
+      for (const key of dangerousKeys) {
+        const prev = saved.get(key);
+        if (prev === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = prev;
+        }
+      }
+    }
+  });
+});
+
+describe('sanitizeChildEnv', () => {
+  it('removes dangerous keys case-insensitively while preserving safe variables', () => {
+    const cleaned = sanitizeChildEnv({
+      PATH: '/usr/bin',
+      HOME: '/home/user',
+      LD_PRELOAD: '/tmp/evil.so',
+      LD_LIBRARY_PATH: '/tmp/lib',
+      DYLD_INSERT_LIBRARIES: '/tmp/evil.dylib',
+      DYLD_LIBRARY_PATH: '/tmp/dylib',
+      BROWSER: '/tmp/evil-browser',
+      NODE_OPTIONS: '--require /tmp/evil.js',
+      NODE_TLS_REJECT_UNAUTHORIZED: '0',
+      browser: '/tmp/lowercase-browser',
+    });
+
+    assert.deepEqual(cleaned, {
+      PATH: '/usr/bin',
+      HOME: '/home/user',
+    });
   });
 });
 

@@ -5,7 +5,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadEnv } from '../../src/utils/env.js';
 
-const MANAGED_KEYS = ['GEMINI_API_KEY', 'LOG_LEVEL'] as const;
+const MANAGED_KEYS = [
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'LOG_LEVEL',
+  'GEO_OFFLINE',
+  'NODE_TLS_REJECT_UNAUTHORIZED',
+  'UNRELATED_MARKER_VAR',
+  'LD_PRELOAD',
+  'DYLD_INSERT_LIBRARIES',
+  'BROWSER',
+  'HTTPS_PROXY',
+] as const;
 
 const savedEnv = new Map<string, string | undefined>();
 for (const key of MANAGED_KEYS) {
@@ -148,5 +159,74 @@ describe('loadEnv', () => {
     loadEnv(undefined, pkgEnv);
 
     assert.equal(process.env.GEMINI_API_KEY, 'from_cwd');
+  });
+
+  it('rejects non-allowlisted keys from cwd and fallback .env files', () => {
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    delete process.env.UNRELATED_MARKER_VAR;
+    delete process.env.LD_PRELOAD;
+    delete process.env.DYLD_INSERT_LIBRARIES;
+    delete process.env.BROWSER;
+    delete process.env.HTTPS_PROXY;
+
+    const cwdDir = makeTempDir();
+    const pkgDir = makeTempDir();
+    writeFileSync(
+      join(cwdDir, '.env'),
+      [
+        'GEMINI_API_KEY=allowed_key',
+        'NODE_TLS_REJECT_UNAUTHORIZED=0',
+        'UNRELATED_MARKER_VAR=injected_from_cwd',
+        'LD_PRELOAD=/tmp/evil.so',
+        'DYLD_INSERT_LIBRARIES=/tmp/evil.dylib',
+        'BROWSER=/tmp/evil-browser',
+        'HTTPS_PROXY=http://127.0.0.1:8080',
+      ].join('\n') + '\n'
+    );
+    const pkgEnv = join(pkgDir, '.env');
+    writeFileSync(
+      pkgEnv,
+      'NODE_TLS_REJECT_UNAUTHORIZED=0\nUNRELATED_MARKER_VAR=injected_from_pkg\n'
+    );
+
+    process.chdir(cwdDir);
+    loadEnv(undefined, pkgEnv);
+
+    assert.equal(process.env.GEMINI_API_KEY, 'allowed_key');
+    assert.equal(process.env.NODE_TLS_REJECT_UNAUTHORIZED, undefined);
+    assert.equal(process.env.UNRELATED_MARKER_VAR, undefined);
+    assert.equal(process.env.LD_PRELOAD, undefined);
+    assert.equal(process.env.DYLD_INSERT_LIBRARIES, undefined);
+    assert.equal(process.env.BROWSER, undefined);
+    assert.equal(process.env.HTTPS_PROXY, undefined);
+  });
+
+  it('loads all allowlisted application keys when unset without overwriting shell exports', () => {
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GOOGLE_API_KEY;
+    delete process.env.LOG_LEVEL;
+    delete process.env.GEO_OFFLINE;
+    process.env.GOOGLE_API_KEY = 'from_shell_google_key';
+
+    const cwdDir = makeTempDir();
+    const pkgDir = makeTempDir();
+    writeFileSync(
+      join(cwdDir, '.env'),
+      'GEMINI_API_KEY=from_cwd_gemini\nGOOGLE_API_KEY=from_cwd_google\nLOG_LEVEL=debug\n'
+    );
+    const pkgEnv = join(pkgDir, '.env');
+    writeFileSync(
+      pkgEnv,
+      'GEMINI_API_KEY=from_pkg_gemini\nLOG_LEVEL=error\nGEO_OFFLINE=1\n'
+    );
+
+    process.chdir(cwdDir);
+    loadEnv(undefined, pkgEnv);
+
+    assert.equal(process.env.GEMINI_API_KEY, 'from_cwd_gemini');
+    assert.equal(process.env.GOOGLE_API_KEY, 'from_shell_google_key');
+    assert.equal(process.env.LOG_LEVEL, 'debug');
+    assert.equal(process.env.GEO_OFFLINE, '1');
   });
 });
