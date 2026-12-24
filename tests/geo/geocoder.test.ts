@@ -44,6 +44,43 @@ describe('extractCrossStreets', () => {
   it('returns null for non-intersection', () => {
     assert.equal(extractCrossStreets('123 Main Street'), null);
   });
+
+  it('strips trailing locale after comma and handles at/@ connectors', () => {
+    assert.deepEqual(extractCrossStreets('Broadway and Prince St, SoHo'), {
+      street1: 'Broadway',
+      street2: 'Prince St',
+    });
+    assert.deepEqual(extractCrossStreets('at Broadway at 42nd Street, Manhattan'), {
+      street1: 'Broadway',
+      street2: '42nd Street',
+    });
+    assert.deepEqual(extractCrossStreets('Broadway @ 7th Ave, New York'), {
+      street1: 'Broadway',
+      street2: '7th Ave',
+    });
+    assert.deepEqual(extractCrossStreets('Manhattan, Broadway and Prince St, SoHo'), {
+      street1: 'Manhattan, Broadway',
+      street2: 'Prince St',
+    });
+  });
+
+  it('returns null for empty, whitespace-only, or degenerate delimiter inputs', () => {
+    assert.equal(extractCrossStreets(''), null);
+    assert.equal(extractCrossStreets('     '), null);
+    assert.equal(extractCrossStreets('Broadway and , SoHo'), null);
+    assert.equal(extractCrossStreets('corner of  and Broadway'), null);
+    assert.equal(extractCrossStreets('at  at 42nd Street'), null);
+  });
+
+  it('runs in linear time on long whitespace-padded non-matching inputs', () => {
+    const crossInput = 'a' + ' '.repeat(1200) + 'b';
+    const start = performance.now();
+    const result = extractCrossStreets(crossInput);
+    const elapsedMs = performance.now() - start;
+
+    assert.equal(result, null);
+    assert.ok(elapsedMs < 50, `Expected < 50 ms, took ${elapsedMs.toFixed(2)} ms`);
+  });
 });
 
 describe('NYC GeoSearch & Autocomplete runtime guards', () => {
@@ -117,6 +154,23 @@ describe('detectLocationType', () => {
     for (const [input, expected] of cases) {
       assert.equal(detectLocationType(input), expected, input);
     }
+  });
+
+  it('rejects numeric-only or symbol-only strings after house numbers and handles extra whitespace', () => {
+    assert.equal(detectLocationType('123 456'), 'unknown');
+    assert.equal(detectLocationType('123 !@#'), 'unknown');
+    assert.equal(detectLocationType('   31-10    Steinway St, Astoria  '), 'street_address');
+    assert.equal(detectLocationType('   '), 'unknown');
+  });
+
+  it('runs in linear time on long whitespace-padded non-matching inputs', () => {
+    const detectInput = '1' + ' '.repeat(40000) + '!';
+    const start = performance.now();
+    const result = detectLocationType(detectInput);
+    const elapsedMs = performance.now() - start;
+
+    assert.equal(result, 'unknown');
+    assert.ok(elapsedMs < 50, `Expected < 50 ms, took ${elapsedMs.toFixed(2)} ms`);
   });
 });
 
