@@ -1,4 +1,5 @@
 import { afterEach, describe, it } from 'node:test';
+import { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
@@ -118,6 +119,38 @@ describe('getBrowserOpenCommand', () => {
 });
 
 describe('openInBrowser', () => {
+  const strippedEnvKeys = new Set([
+    'LD_PRELOAD',
+    'LD_LIBRARY_PATH',
+    'DYLD_INSERT_LIBRARIES',
+    'DYLD_LIBRARY_PATH',
+    'BROWSER',
+    'NODE_OPTIONS',
+    'NODE_TLS_REJECT_UNAUTHORIZED',
+  ]);
+  const savedStrippedEnv = new Map<string, string | undefined>();
+
+  beforeEach(() => {
+    savedStrippedEnv.clear();
+    for (const key of Object.keys(process.env)) {
+      if (strippedEnvKeys.has(key.toUpperCase())) {
+        savedStrippedEnv.set(key, process.env[key]);
+        delete process.env[key];
+      }
+    }
+  });
+
+  afterEach(() => {
+    for (const [key, value] of savedStrippedEnv.entries()) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+    savedStrippedEnv.clear();
+  });
+
   it('returns false without spawning for invalid URLs', async () => {
     let called = false;
     const opened = await openInBrowser('https://evil.example.com/', {
@@ -149,7 +182,7 @@ describe('openInBrowser', () => {
     assert.deepEqual(captured, {
       cmd: 'rundll32.exe',
       args: ['url.dll,FileProtocolHandler', 'https://portal.311.nyc.gov/'],
-      options: { detached: true, stdio: 'ignore', env: sanitizeChildEnv() },
+      options: { detached: true, stdio: 'ignore' },
     });
 
     // Late error after spawn must remain handled and not crash the process.

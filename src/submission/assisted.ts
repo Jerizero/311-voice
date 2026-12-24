@@ -212,6 +212,16 @@ const STRIPPED_CHILD_ENV_KEYS = new Set<string>([
 ]);
 
 /**
+ * Return true if `sourceEnv` contains any key that must be stripped before
+ * spawning an OS browser opener.
+ */
+function hasStrippedChildEnvKeys(sourceEnv: NodeJS.ProcessEnv = process.env): boolean {
+  return Object.entries(sourceEnv).some(
+    ([key, value]) => value !== undefined && STRIPPED_CHILD_ENV_KEYS.has(key.toUpperCase())
+  );
+}
+
+/**
  * Build a sanitized copy of `process.env` for spawning OS browser openers,
  * removing dangerous linker, Node runtime, and browser-override keys.
  */
@@ -258,12 +268,13 @@ export async function openInBrowser(
       resolve(opened);
     };
 
+    const spawnOptions: SpawnOptions = { detached: true, stdio: 'ignore' };
+    if (hasStrippedChildEnvKeys()) {
+      spawnOptions.env = sanitizeChildEnv();
+    }
+
     try {
-      const child = spawnFn(cmd, args, {
-        detached: true,
-        stdio: 'ignore',
-        env: sanitizeChildEnv(),
-      });
+      const child = spawnFn(cmd, args, spawnOptions);
       // Keep an error listener attached even after spawn so late child errors cannot crash the CLI.
       child.on('error', (error) => {
         logger.debug('  → Could not open browser:', error);
