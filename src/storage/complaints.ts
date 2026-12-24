@@ -122,6 +122,28 @@ export function updateComplaint(
   return getComplaint(id);
 }
 
+export interface ComplaintTrackingUpdate {
+  id: number;
+  nycUniqueKey?: string | null;
+  nycStatus: string | null;
+  nycCheckedAt: Date | null;
+}
+
+/** Persist NYC Open Data tracking fields for multiple complaints in one transaction without read-backs. */
+export function batchUpdateComplaintTracking(updates: ComplaintTrackingUpdate[]): void {
+  if (updates.length === 0) return;
+  const db = getDb();
+  const statusStmt = db.prepare('UPDATE complaints SET nyc_status = ?, nyc_checked_at = ? WHERE id = ?');
+  const keyStmt = db.prepare('UPDATE complaints SET nyc_unique_key = ?, nyc_status = ?, nyc_checked_at = ? WHERE id = ?');
+  db.transaction((items: ComplaintTrackingUpdate[]) => {
+    for (const item of items) {
+      const checkedAt = item.nycCheckedAt ? item.nycCheckedAt.toISOString() : null;
+      if (item.nycUniqueKey !== undefined) keyStmt.run(item.nycUniqueKey, item.nycStatus, checkedAt, item.id);
+      else statusStmt.run(item.nycStatus, checkedAt, item.id);
+    }
+  })(updates);
+}
+
 export function listComplaints(filters?: {
   type?: ComplaintType;
   status?: ComplaintStatus;

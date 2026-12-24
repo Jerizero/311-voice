@@ -25,6 +25,28 @@ const BOROUGH_ALIASES: Record<string, string> = {
 };
 
 const UNIQUE_KEY_RE = /^\d+$/;
+export const UNIQUE_KEY_BATCH_SIZE = 50;
+export const DEFAULT_TRACKING_CONCURRENCY = 4;
+
+export function normalizeUniqueKey(uniqueKey: string): string | null {
+  const normalized = uniqueKey.trim();
+  return UNIQUE_KEY_RE.test(normalized) ? normalized : null;
+}
+
+/** Run async tasks through a bounded worker pool, preserving input order. */
+export async function runWithConcurrency<T>(tasks: Array<() => Promise<T>>, concurrency: number): Promise<T[]> {
+  if (tasks.length === 0) return [];
+  const limit = Math.max(1, Math.min(Math.floor(concurrency), tasks.length));
+  const results = new Array<T>(tasks.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: limit }, async () => {
+    while (next < tasks.length) {
+      const i = next++;
+      results[i] = await tasks[i]();
+    }
+  }));
+  return results;
+}
 
 /** Escape a string literal for inclusion inside single-quoted SoQL strings. */
 export function escapeSoqlString(value: string): string {
@@ -282,8 +304,8 @@ export async function findCandidates(opts: FindCandidatesOptions): Promise<Track
 
 /** Refresh a specific service request by its dataset unique_key. */
 export async function getStatusByUniqueKey(uniqueKey: string): Promise<TrackedSR | null> {
-  const normalizedKey = uniqueKey.trim();
-  if (!UNIQUE_KEY_RE.test(normalizedKey)) {
+  const normalizedKey = normalizeUniqueKey(uniqueKey);
+  if (!normalizedKey) {
     return null;
   }
   const rows = await fetchRows({
@@ -292,4 +314,36 @@ export async function getStatusByUniqueKey(uniqueKey: string): Promise<TrackedSR
     $limit: '1',
   });
   return rows.length > 0 ? rowToTrackedSR(rows[0]) : null;
+}
+
+/** Refresh multiple service requests in chunked `unique_key in (...)` batches. */
+export async function getStatusesByUniqueKeys(
+  uniqueKeys: string[],
+  concurrency = DEFAULT_TRACKING_CONCURRENCY
+): Promise<Map<string, TrackedSR>> {
+  const validKeys = [...new Set(uniqueKeys.map(normalizeUniqueKey).filter((k): k is string => k !== null))];
+  const results = new Map<string, TrackedSR>();
+  if (validKeys.length === 0) return results;
+
+  const chunks: string[][] = [];
+  for (let i = 0; i < validKeys.length; i += UNIQUE_KEY_BATCH_SIZE) {
+    chunks.push(validKeys.slice(i, i + UNIQUE_KEY_BATCH_SIZE));
+  }
+
+  const chunkRows = await runWithConcurrency(
+    chunks.map((chunk) => () => fetchRows({
+      $select: SELECT_FIELDS,
+      $where: `unique_key in (${chunk.map((k) => `'${escapeSoqlString(k)}'`).join(', ')})`,
+      $limit: String(chunk.length),
+    })),
+    concurrency
+  );
+
+  for (const rows of chunkRows) {
+    for (const row of rows) {
+      const sr = rowToTrackedSR(row);
+      results.set(sr.uniqueKey, sr);
+    }
+  }
+  return results;
 }

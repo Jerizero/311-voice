@@ -4,6 +4,7 @@ import {
   escapeSoqlString,
   findCandidates,
   getStatusByUniqueKey,
+  getStatusesByUniqueKeys,
 } from '../../src/tracking/nyc-opendata.js';
 import { getAllTemplates } from '../../src/complaints/templates/index.js';
 
@@ -259,6 +260,44 @@ describe('getStatusByUniqueKey', () => {
     assert.equal(await getStatusByUniqueKey('   '), null);
     assert.equal(await getStatusByUniqueKey('311-12345678'), null);
     assert.equal(await getStatusByUniqueKey('abc123'), null);
+    assert.equal(calls.length, 0);
+  });
+});
+
+describe('getStatusesByUniqueKeys', () => {
+  it('validates, deduplicates, chunks at 50 keys with matching $limit, and bounds concurrency', async () => {
+    const keys = Array.from({ length: 120 }, (_, i) => String(100000 + i));
+    const input = ['', '   ', "123' or '1'='1", 'abc', ` ${keys[0]} `, ...keys, keys[5]];
+    const calls: URL[] = [];
+    let inFlight = 0;
+    let maxConcurrent = 0;
+
+    globalThis.fetch = (async (req: string | URL | Request) => {
+      const url = new URL(typeof req === 'string' ? req : req instanceof URL ? req.toString() : req.url);
+      calls.push(url);
+      inFlight++;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      await new Promise((r) => setTimeout(r, 10));
+      inFlight--;
+      const where = url.searchParams.get('$where') ?? '';
+      const matched = [...where.matchAll(/'(\d+)'/g)].map((m) => row({ unique_key: m[1], status: 'In Progress' }));
+      return new Response(JSON.stringify(matched), { status: 200 });
+    }) as typeof fetch;
+
+    const result = await getStatusesByUniqueKeys(input, 2);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls.map((c) => c.searchParams.get('$limit')), ['50', '50', '20']);
+    assert.ok(calls.every((c) => (c.searchParams.get('$where') ?? '').startsWith('unique_key in (')));
+    assert.equal(maxConcurrent, 2);
+    assert.equal(result.size, 120);
+    assert.equal(result.get('100000')?.status, 'In Progress');
+    assert.equal(result.get('100119')?.status, 'In Progress');
+  });
+
+  it('returns an empty map without calling fetch when no valid keys are provided', async () => {
+    const { calls } = stubFetch([]);
+    const result = await getStatusesByUniqueKeys(['', '  ', '311-12345678', "1' or '1'='1"]);
+    assert.equal(result.size, 0);
     assert.equal(calls.length, 0);
   });
 });

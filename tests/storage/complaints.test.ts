@@ -5,7 +5,9 @@ import {
   createComplaint,
   getComplaint,
   updateComplaint,
+  batchUpdateComplaintTracking,
 } from '../../src/storage/complaints.js';
+import { getDb } from '../../src/storage/db.js';
 
 describe('complaints storage', () => {
   before(() => setupTestDb());
@@ -61,5 +63,41 @@ describe('complaints storage', () => {
     assert.equal(cleared.nycUniqueKey, null);
     assert.equal(cleared.nycStatus, null);
     assert.equal(cleared.nycCheckedAt, null);
+  });
+
+  it('batchUpdateComplaintTracking persists updates in one transaction without SELECT read-backs', () => {
+    const linked = createComplaint('pothole', { location: '5th Ave', surface: 'Street/roadway' });
+    updateComplaint(linked.id!, { status: 'submitted', nycUniqueKey: '61000001', nycStatus: 'Open' });
+    const unlinked = createComplaint('snow-ice', { address: '123 Main St', locationType: 'Sidewalk' });
+    updateComplaint(unlinked.id!, { status: 'submitted' });
+
+    const db = getDb();
+    const origPrepare = db.prepare.bind(db);
+    const preparedSql: string[] = [];
+    db.prepare = ((sql: string) => {
+      preparedSql.push(sql);
+      return origPrepare(sql);
+    }) as typeof db.prepare;
+
+    const checkedAt = new Date('2026-03-05T15:00:00.000Z');
+    try {
+      batchUpdateComplaintTracking([
+        { id: linked.id!, nycStatus: 'Closed', nycCheckedAt: checkedAt },
+        { id: unlinked.id!, nycUniqueKey: '61000002', nycStatus: 'In Progress', nycCheckedAt: checkedAt },
+      ]);
+    } finally {
+      db.prepare = origPrepare;
+    }
+
+    assert.ok(preparedSql.every((sql) => !/^\s*SELECT\b/i.test(sql)), `unexpected SELECT: ${preparedSql.join('; ')}`);
+    const updatedLinked = getComplaint(linked.id!)!;
+    assert.equal(updatedLinked.nycUniqueKey, '61000001');
+    assert.equal(updatedLinked.nycStatus, 'Closed');
+    assert.equal(updatedLinked.nycCheckedAt?.toISOString(), checkedAt.toISOString());
+
+    const updatedUnlinked = getComplaint(unlinked.id!)!;
+    assert.equal(updatedUnlinked.nycUniqueKey, '61000002');
+    assert.equal(updatedUnlinked.nycStatus, 'In Progress');
+    assert.equal(updatedUnlinked.nycCheckedAt?.toISOString(), checkedAt.toISOString());
   });
 });

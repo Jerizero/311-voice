@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 process.env.GEO_OFFLINE = '1';
 
 import { setupTestDb, cleanTestDb, teardownTestDb } from '../helpers/db-setup.js';
+import { getDb } from '../../src/storage/db.js';
 import {
   ConversationManager,
   parseJsonResponse,
@@ -845,6 +846,126 @@ describe('ConversationManager', () => {
       assert.ok(!where.includes("unique_key='8001'"), `expected fresh search, got: ${where}`);
       assert.ok(where.includes("complaint_type in ('HEAT/HOT WATER')"), `got: ${where}`);
       assert.equal(getComplaint(c.id!)!.nycUniqueKey, '8002');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('batches linked lookups, skips closed complaints, bounds concurrency to 4, and preserves order on 20 complaints', async () => {
+    const originalFetch = globalThis.fetch;
+    const urls: URL[] = [];
+    let inFlight = 0;
+    let maxConcurrent = 0;
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+      urls.push(url);
+      inFlight++;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      await new Promise((r) => setTimeout(r, 15));
+      inFlight--;
+
+      const where = url.searchParams.get('$where') ?? '';
+      if (where.startsWith('unique_key in (')) {
+        const keys = [...where.matchAll(/'(\d+)'/g)].map((m) => m[1]);
+        return new Response(JSON.stringify(keys.map((k) => ({
+          unique_key: k, created_date: '2026-03-01T12:00:00', complaint_type: 'Street Condition', status: 'In Progress',
+        }))), { status: 200 });
+      }
+      const m = where.match(/latitude between ([0-9.]+) and ([0-9.]+)/);
+      const midLat = m ? ((Number(m[1]) + Number(m[2])) / 2).toFixed(5) : '40.75800';
+      return new Response(JSON.stringify([{
+        unique_key: `9${Math.round(Number(midLat) * 10000)}`, created_date: '2026-03-01T12:15:00',
+        complaint_type: 'Street Condition', status: 'Open', latitude: midLat, longitude: '-73.9855',
+      }]), { status: 200 });
+    }) as typeof fetch;
+
+    const db = getDb();
+    const origPrepare = db.prepare.bind(db);
+    const preparedDuringTrack: string[] = [];
+    const seed = (lat: number, extra: Parameters<typeof updateComplaint>[1] = {}) => {
+      const c = createComplaint('pothole', { location: '1 Main St', surface: 'Street/roadway' });
+      updateComplaint(c.id!, {
+        status: 'submitted', latitude: lat, longitude: -73.9855, borough: 'MANHATTAN',
+        submittedAt: new Date('2026-03-01T12:00:00.000Z'), ...extra,
+      });
+      return c.id!;
+    };
+
+    try {
+      const createdIds: number[] = [
+        ...Array.from({ length: 10 }, (_, i) => seed(40.75 + i * 0.001, {
+          confirmationNumber: `311-1000000${i}`, nycUniqueKey: String(50000 + i), nycStatus: 'Open',
+        })),
+        ...Array.from({ length: 5 }, (_, i) => seed(40.76 + i * 0.001, {
+          confirmationNumber: `311-2000000${i}`, nycUniqueKey: String(60000 + i), nycStatus: i === 0 ? 'closed' : 'Closed',
+        })),
+        ...Array.from({ length: 5 }, (_, i) => seed(40.77 + i * 0.001, { confirmationNumber: `311-3000000${i}` })),
+      ];
+
+      db.prepare = ((sql: string) => { preparedDuringTrack.push(sql); return origPrepare(sql); }) as typeof db.prepare;
+      const out = await new ConversationManager(undefined, false, mockGenerate([])).trackComplaints();
+      db.prepare = origPrepare;
+
+      assert.equal(urls.length, 6, `expected 1 batched + 5 unlinked requests, got ${urls.length}`);
+      assert.equal(maxConcurrent, 4, `expected peak concurrency 4, got ${maxConcurrent}`);
+      const batchCalls = urls.filter((u) => (u.searchParams.get('$where') ?? '').startsWith('unique_key in ('));
+      assert.equal(batchCalls.length, 1);
+      assert.equal(batchCalls[0].searchParams.get('$limit'), '10');
+      assert.ok(!(batchCalls[0].searchParams.get('$where') ?? '').includes('60000'), 'closed keys must not be queried');
+      assert.equal(preparedDuringTrack.filter((s) => /SELECT \* FROM complaints WHERE id = \?/i.test(s)).length, 0);
+
+      const outLines = out.split('\n').slice(2);
+      assert.equal(outLines.length, 20);
+      assert.deepEqual(outLines.map((l) => Number(l.match(/^#(\d+)/)?.[1])), [...createdIds].reverse());
+      assert.ok(outLines.some((l) => l.includes('(SR 311-20000000): closed')));
+      assert.ok(outLines.some((l) => l.includes('(SR 311-20000001): Closed')));
+      assert.equal(getComplaint(createdIds[0])!.nycStatus, 'In Progress');
+      assert.ok(getComplaint(createdIds[19])!.nycUniqueKey !== null);
+    } finally {
+      db.prepare = origPrepare;
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('falls back to findCandidates when an active linked key is missing and isolates partial fetch failures', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+      const where = url.searchParams.get('$where') ?? '';
+      if (where.startsWith('unique_key in (')) {
+        return new Response(JSON.stringify([{
+          unique_key: '90001', created_date: '2026-03-01T12:00:00', complaint_type: 'Street Condition',
+          status: 'Closed', resolution_description: 'Repaired by DOT.',
+        }]), { status: 200 });
+      }
+      if (where.includes('40.78')) throw new Error('simulated network failure');
+      return new Response(JSON.stringify([{
+        unique_key: '90099', created_date: '2026-03-01T12:15:00', complaint_type: 'Street Condition',
+        status: 'Open', latitude: '40.75805', longitude: '-73.9855',
+      }]), { status: 200 });
+    }) as typeof fetch;
+
+    const seed = (lat: number, extra: Parameters<typeof updateComplaint>[1] = {}) => {
+      const c = createComplaint('pothole', { location: '1 Main St', surface: 'Street/roadway' });
+      updateComplaint(c.id!, {
+        status: 'submitted', latitude: lat, longitude: -73.9855, borough: 'MANHATTAN',
+        submittedAt: new Date('2026-03-01T12:00:00.000Z'), ...extra,
+      });
+      return c.id!;
+    };
+
+    try {
+      const okId = seed(40.75, { nycUniqueKey: '90001', nycStatus: 'Open' });
+      const missingId = seed(40.758, { nycUniqueKey: '90002', nycStatus: 'Open' });
+      const failingId = seed(40.785);
+
+      const out = await new ConversationManager(undefined, false, mockGenerate([])).trackComplaints();
+      assert.ok(out.includes(`#${okId} Pothole: Closed`) && out.includes('Repaired by DOT.'), `got: ${out}`);
+      assert.ok(out.includes(`#${missingId} Pothole: Open - Street Condition`), `got: ${out}`);
+      assert.ok(out.includes(`#${failingId} Pothole: couldn't reach NYC Open Data (simulated network failure).`), `got: ${out}`);
+      assert.equal(getComplaint(okId)!.nycStatus, 'Closed');
+      assert.equal(getComplaint(missingId)!.nycUniqueKey, '90099');
     } finally {
       globalThis.fetch = originalFetch;
     }

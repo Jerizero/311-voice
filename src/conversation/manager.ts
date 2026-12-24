@@ -14,11 +14,21 @@ import {
   createComplaint,
   getComplaint,
   updateComplaint,
+  batchUpdateComplaintTracking,
   listComplaints,
   deleteComplaint,
+  type ComplaintTrackingUpdate,
 } from '../storage/complaints.js';
 import { prepareHandoff, openInBrowser, formatHandoff, extractLocationValue } from '../submission/assisted.js';
-import { findCandidates, getStatusByUniqueKey, type TrackedSR } from '../tracking/nyc-opendata.js';
+import {
+  findCandidates,
+  getStatusesByUniqueKeys,
+  normalizeUniqueKey,
+  runWithConcurrency,
+  UNIQUE_KEY_BATCH_SIZE,
+  DEFAULT_TRACKING_CONCURRENCY,
+  type TrackedSR,
+} from '../tracking/nyc-opendata.js';
 import { extractCrossStreets } from '../geo/nyc-geocoder.js';
 import type { ComplaintData } from '../complaints/types.js';
 import { logger } from '../utils/logger.js';
@@ -565,23 +575,36 @@ export class ConversationManager {
       return 'No filed complaints to track yet. File one and paste its SR number, then check back.';
     }
 
-    const lines: string[] = ['Checking NYC Open Data...\n'];
-    for (const c of filed) {
+    const outputByIndex: string[][] = new Array(filed.length);
+    const pendingUpdates: ComplaintTrackingUpdate[] = [];
+    const activeLinked: Array<{ idx: number; key: string }> = [];
+    const activeLinkedKeys: string[] = [];
+    const seenKeys = new Set<string>();
+    const unlinkedIndices: number[] = [];
+    const labels = filed.map((c) => {
       const template = getTemplate(c.type);
-      const label = `#${c.id} ${template.displayName}${c.confirmationNumber ? ` (SR ${c.confirmationNumber})` : ''}`;
+      return { template, label: `#${c.id} ${template.displayName}${c.confirmationNumber ? ` (SR ${c.confirmationNumber})` : ''}` };
+    });
 
+    for (let i = 0; i < filed.length; i++) {
+      const c = filed[i];
+      if (c.nycUniqueKey && c.nycStatus?.trim().toLowerCase() === 'closed') {
+        outputByIndex[i] = [`${labels[i].label}: ${c.nycStatus}`];
+        continue;
+      }
+      const key = c.nycUniqueKey ? normalizeUniqueKey(c.nycUniqueKey) : null;
+      if (key) {
+        activeLinked.push({ idx: i, key });
+        if (!seenKeys.has(key)) { seenKeys.add(key); activeLinkedKeys.push(key); }
+      } else {
+        unlinkedIndices.push(i);
+      }
+    }
+
+    const resolveUnlinked = async (idx: number): Promise<void> => {
+      const c = filed[idx];
+      const { template, label } = labels[idx];
       try {
-        // Already linked to a dataset record: just refresh it.
-        if (c.nycUniqueKey) {
-          const sr = await getStatusByUniqueKey(c.nycUniqueKey);
-          if (sr) {
-            updateComplaint(c.id!, { nycStatus: sr.status, nycCheckedAt: new Date() });
-            lines.push(`${label}: ${sr.status}`);
-            if (sr.resolutionDescription) lines.push(`   ${sr.resolutionDescription}`);
-            continue;
-          }
-        }
-
         const filedAfter = c.submittedAt ?? c.createdAt;
         let candidates: TrackedSR[] = [];
         let mode: 'geo' | 'cross' | 'none' = 'none';
@@ -615,8 +638,10 @@ export class ConversationManager {
         }
 
         if (mode === 'none') {
-          lines.push(`${label}: can't auto-match (no coordinates or cross streets). Check status on the NYC portal.`);
-          continue;
+          outputByIndex[idx] = [
+            `${label}: can't auto-match (no coordinates or cross streets). Check status on the NYC portal.`,
+          ];
+          return;
         }
 
         const best = candidates[0];
@@ -630,29 +655,68 @@ export class ConversationManager {
             : candidates.length === 1);
 
         if (best && confident) {
-          updateComplaint(c.id!, {
+          pendingUpdates.push({
+            id: c.id!,
             nycUniqueKey: best.uniqueKey,
             nycStatus: best.status,
             nycCheckedAt: new Date(),
           });
           const how = best.distanceMeters !== undefined ? `${Math.round(best.distanceMeters)}m away` : 'cross-street match';
-          lines.push(`${label}: ${best.status} - ${best.complaintType} (${how})`);
-          if (best.resolutionDescription) lines.push(`   ${best.resolutionDescription}`);
+          const itemLines = [`${label}: ${best.status} - ${best.complaintType} (${how})`];
+          if (best.resolutionDescription) itemLines.push(`   ${best.resolutionDescription}`);
+          outputByIndex[idx] = itemLines;
         } else if (candidates.length > 0) {
-          lines.push(`${label}: no confident match yet. Candidates:`);
+          const itemLines = [`${label}: no confident match yet. Candidates:`];
           for (const cand of candidates) {
             const where = cand.distanceMeters !== undefined ? `${Math.round(cand.distanceMeters)}m` : (cand.incidentAddress ?? 'nearby');
-            lines.push(`   - ${cand.complaintType} (${cand.status}, ${where})`);
+            itemLines.push(`   - ${cand.complaintType} (${cand.status}, ${where})`);
           }
+          outputByIndex[idx] = itemLines;
         } else {
-          lines.push(`${label}: not in NYC Open Data yet (it updates ~daily). Try again tomorrow.`);
+          outputByIndex[idx] = [`${label}: not in NYC Open Data yet (it updates ~daily). Try again tomorrow.`];
         }
       } catch (error) {
         const msg = error instanceof Error ? error.message : 'unknown error';
-        lines.push(`${label}: couldn't reach NYC Open Data (${msg}).`);
+        outputByIndex[idx] = [`${label}: couldn't reach NYC Open Data (${msg}).`];
+      }
+    };
+
+    const batchResults = new Map<string, TrackedSR>();
+    const batchErrors = new Map<string, unknown>();
+    const tasks: Array<() => Promise<void>> = [];
+    for (let i = 0; i < activeLinkedKeys.length; i += UNIQUE_KEY_BATCH_SIZE) {
+      const chunk = activeLinkedKeys.slice(i, i + UNIQUE_KEY_BATCH_SIZE);
+      tasks.push(async () => {
+        try {
+          for (const [k, sr] of await getStatusesByUniqueKeys(chunk, 1)) batchResults.set(k, sr);
+        } catch (error) {
+          for (const k of chunk) batchErrors.set(k, error);
+        }
+      });
+    }
+    for (const idx of unlinkedIndices) tasks.push(() => resolveUnlinked(idx));
+    await runWithConcurrency(tasks, DEFAULT_TRACKING_CONCURRENCY);
+
+    const fallbackIndices: number[] = [];
+    for (const { idx, key } of activeLinked) {
+      const { label } = labels[idx];
+      if (batchErrors.has(key)) {
+        const err = batchErrors.get(key);
+        outputByIndex[idx] = [`${label}: couldn't reach NYC Open Data (${err instanceof Error ? err.message : 'unknown error'}).`];
+      } else if (batchResults.has(key)) {
+        const sr = batchResults.get(key)!;
+        pendingUpdates.push({ id: filed[idx].id!, nycStatus: sr.status, nycCheckedAt: new Date() });
+        outputByIndex[idx] = sr.resolutionDescription ? [`${label}: ${sr.status}`, `   ${sr.resolutionDescription}`] : [`${label}: ${sr.status}`];
+      } else {
+        fallbackIndices.push(idx);
       }
     }
-    return lines.join('\n');
+    if (fallbackIndices.length > 0) {
+      await runWithConcurrency(fallbackIndices.map((idx) => () => resolveUnlinked(idx)), DEFAULT_TRACKING_CONCURRENCY);
+    }
+
+    batchUpdateComplaintTracking(pendingUpdates);
+    return ['Checking NYC Open Data...\n', ...outputByIndex.flat()].join('\n');
   }
 
   /** Clear the saved NYC Open Data link on a complaint so the next `track` searches again. */
