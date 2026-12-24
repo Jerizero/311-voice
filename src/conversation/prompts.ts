@@ -1,14 +1,17 @@
-import type { ComplaintTemplate, ConversationMessage } from '../complaints/types.js';
+import type { ComplaintTemplate, ConversationMessage, Field } from '../complaints/types.js';
 import { getAllTemplates } from '../complaints/templates/index.js';
 import { hasFieldValue, formatFieldValue } from '../complaints/fields.js';
 
 export function buildClassificationPrompt(userMessage: string, history: ConversationMessage[]): string {
+  const formatTemplateField = (f: Field): string =>
+    f.type === 'select' && f.options ? `${f.name} [${f.options.join(' | ')}]` : f.name;
+
   const templateInfo = getAllTemplates()
     .map(t => {
-      const fields = [...t.requiredFields, ...t.optionalFields]
-        .map(f => f.name)
-        .join(', ');
-      return `- ${t.type}: ${t.description} (fields: ${fields})`;
+      const required = t.requiredFields.map(formatTemplateField).join(', ');
+      const optional = t.optionalFields.map(formatTemplateField).join(', ');
+      const optionalPart = optional ? `; optional: ${optional}` : '';
+      return `- ${t.type}: ${t.description} (required: ${required}${optionalPart})`;
     })
     .join('\n');
 
@@ -32,10 +35,12 @@ Analyze the user's message and respond with a JSON object:
     "<use exact field names from the complaint type>": "<value>"
   },
   "needsClarification": <true/false>,
-  "clarificationQuestion": "<question to ask if needsClarification is true>"
+  "clarificationQuestion": "<question to ask if needsClarification is true>",
+  "followUpQuestion": "<optional brief, friendly question asking for the next missing required field(s) if any required fields are still missing; omit if all required fields are extracted>"
 }
 
 IMPORTANT: Use the exact field names listed above (e.g., "address" not "location", "locationType" not "type").
+If complaintType is identified and any required fields are still missing from extractedFields, include a concise, conversational "followUpQuestion" asking for the next missing required field(s) (mentioning valid options for select fields when helpful).
 
 If the user is asking about complaint history or status, respond with:
 {
@@ -101,18 +106,74 @@ Keep it brief and friendly.
 Respond with just the question text, no JSON or formatting.`;
 }
 
+export function buildDeterministicFollowUp(
+  template: ComplaintTemplate,
+  gatheredFields: Record<string, string | boolean | null>
+): string {
+  const missing = template.requiredFields.filter(f => !hasFieldValue(gatheredFields[f.name]));
+  if (missing.length === 0) {
+    return 'Could you provide more details?';
+  }
+
+  const formatFieldPrompt = (field: Field): string => {
+    if (field.type === 'select' && field.options && field.options.length > 0) {
+      return `${field.label} (options: ${field.options.join(', ')})`;
+    }
+    if (field.type === 'boolean') {
+      return `${field.label} (Yes/No)`;
+    }
+    return field.label;
+  };
+
+  if (missing.length === 1) {
+    const field = missing[0];
+    const trimmedLabel = field.label.trim();
+    if (trimmedLabel.endsWith('?')) {
+      if (field.type === 'select' && field.options && field.options.length > 0) {
+        return `${trimmedLabel} (options: ${field.options.join(', ')})`;
+      }
+      if (field.type === 'boolean') {
+        return `${trimmedLabel} (Yes/No)`;
+      }
+      return trimmedLabel;
+    }
+    return `Could you provide: ${formatFieldPrompt(field)}?`;
+  }
+
+  return `Could you provide the following details: ${missing.map(formatFieldPrompt).join('; ')}?`;
+}
+
 export function buildExtractionPrompt(
   template: ComplaintTemplate,
   userMessage: string,
-  gatheredFields: Record<string, string | boolean | null>
+  gatheredFields: Record<string, string | boolean | null>,
+  history: ConversationMessage[] = []
 ): string {
-  const allFields = [...template.requiredFields, ...template.optionalFields];
-  const fieldDescriptions = allFields.map(f => {
+  const formatFieldLine = (f: Field, isRequired: boolean): string => {
+    const reqLabel = isRequired ? 'required' : 'optional';
     if (f.type === 'select' && f.options) {
-      return `- ${f.name}: ${f.label} (valid values: ${f.options.join(', ')})`;
+      return `- ${f.name}: ${f.label} (${reqLabel}; valid values: ${f.options.join(', ')})`;
     }
-    return `- ${f.name}: ${f.label}`;
-  });
+    return `- ${f.name}: ${f.label} (${reqLabel})`;
+  };
+
+  const fieldDescriptions = [
+    ...template.requiredFields.map(f => formatFieldLine(f, true)),
+    ...template.optionalFields.map(f => formatFieldLine(f, false)),
+  ];
+
+  const missingRequired = template.requiredFields
+    .filter(f => !hasFieldValue(gatheredFields[f.name]))
+    .map(f => {
+      if (f.type === 'select' && f.options) {
+        return `- ${f.label} (options: ${f.options.join(', ')})`;
+      }
+      return `- ${f.label}`;
+    });
+
+  const historyText = history.length > 0
+    ? `\nRecent conversation:\n${history.slice(-6).map(m => `${m.role}: ${m.content}`).join('\n')}\n`
+    : '';
 
   return `Extract information from this user message for a ${template.displayName} complaint.
 
@@ -122,16 +183,20 @@ ${fieldDescriptions.join('\n')}
 Already gathered:
 ${JSON.stringify(gatheredFields, null, 2)}
 
+Still needed (required):
+${missingRequired.length > 0 ? missingRequired.join('\n') : '(all required fields collected)'}
+${historyText}
 User message: "${userMessage}"
 
 Extract any new or updated field values from the message.
 For select fields, match to the closest valid option.
 Respond with a JSON object of field names to values. Only include fields that were mentioned or can be inferred.
+If any required fields will still be missing after applying the values from this message, also include an optional top-level "followUpQuestion" string with a brief, friendly question asking for the next missing required field(s) (mentioning valid options for select fields when helpful). Omit "followUpQuestion" if all required fields will be present.
 
 IMPORTANT: Use exact field names from the list above.
 
 Example for illegal-parking: {"location": "45th and 9th Ave", "violationType": "Blocking fire hydrant"}
-Example for snow-ice: {"address": "135th and Riverside", "locationType": "Sidewalk"}`;
+Example for snow-ice (with missing required field): {"address": "135th and Riverside", "followUpQuestion": "What type of location is this? Options: Sidewalk, Corner crossing/crosswalk, Fire hydrant, Bus stop"}`;
 }
 
 export function buildConfirmationSummary(

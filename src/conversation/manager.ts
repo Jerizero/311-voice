@@ -1,12 +1,13 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import type {
+  ComplaintTemplate,
   ComplaintType,
   ConversationState,
 } from '../complaints/types.js';
 import { getTemplate, getAllTemplates, isValidComplaintType } from '../complaints/templates/index.js';
 import {
   buildClassificationPrompt,
-  buildFollowUpPrompt,
+  buildDeterministicFollowUp,
   buildExtractionPrompt,
   buildConfirmationSummary,
 } from './prompts.js';
@@ -99,7 +100,7 @@ function sanitizeExtractedFields(raw: unknown): Record<string, string | boolean>
   }
   const sanitized: Record<string, string | boolean> = {};
   for (const [key, value] of Object.entries(raw)) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype' || key === 'followUpQuestion') continue;
     if (isValidFieldValue(value)) {
       sanitized[key] = value;
     }
@@ -181,6 +182,7 @@ export class ConversationManager {
       extractedFields?: unknown;
       needsClarification?: boolean;
       clarificationQuestion?: string;
+      followUpQuestion?: unknown;
       intent?: 'history' | 'cancel';
       query?: string;
     }>(responseText);
@@ -216,7 +218,8 @@ export class ConversationManager {
         return this.showConfirmation();
       }
 
-      const followUp = await this.generateFollowUp();
+      const template = getTemplate(parsed.complaintType);
+      const followUp = this.resolveFollowUpQuestion(template, parsed.followUpQuestion);
       this.state.messages.push({ role: 'assistant', content: followUp });
       return followUp;
     }
@@ -244,13 +247,19 @@ export class ConversationManager {
     const templateFields = [...template.requiredFields, ...template.optionalFields];
     const fieldByName = new Map(templateFields.map((f) => [f.name, f]));
 
-    const extractPrompt = buildExtractionPrompt(template, userMessage, this.state.gatheredFields);
+    const extractPrompt = buildExtractionPrompt(
+      template,
+      userMessage,
+      this.state.gatheredFields,
+      this.state.messages
+    );
     const responseText = await this.generate(extractPrompt);
 
     const extracted = parseJsonResponse<Record<string, unknown>>(responseText);
     let changed = false;
     if (extracted && typeof extracted === 'object' && !Array.isArray(extracted)) {
       for (const [key, value] of Object.entries(extracted)) {
+        if (key === 'followUpQuestion') continue;
         const field = fieldByName.get(key);
         if (!field) continue;
         if (value === undefined) continue;
@@ -289,7 +298,11 @@ export class ConversationManager {
       return this.showConfirmation();
     }
 
-    const followUp = await this.generateFollowUp();
+    const rawFollowUp =
+      extracted && typeof extracted === 'object' && !Array.isArray(extracted)
+        ? extracted.followUpQuestion
+        : undefined;
+    const followUp = this.resolveFollowUpQuestion(template, rawFollowUp);
     this.state.messages.push({ role: 'assistant', content: followUp });
     return followUp;
   }
@@ -304,11 +317,14 @@ export class ConversationManager {
     );
   }
 
-  private async generateFollowUp(): Promise<string> {
-    const template = getTemplate(this.state.currentComplaint!.type as ComplaintType);
-    const prompt = buildFollowUpPrompt(template, this.state.gatheredFields, this.state.messages);
-    const response = await this.generate(prompt);
-    return response.trim() || 'Could you provide more details?';
+  private resolveFollowUpQuestion(template: ComplaintTemplate, rawFollowUp: unknown): string {
+    if (typeof rawFollowUp === 'string') {
+      const trimmed = rawFollowUp.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+    return buildDeterministicFollowUp(template, this.state.gatheredFields);
   }
 
   private showConfirmation(): string {
