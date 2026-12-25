@@ -851,7 +851,7 @@ describe('ConversationManager', () => {
     }
   });
 
-  it('batches linked lookups, skips closed complaints, bounds concurrency to 4, and preserves order on 20 complaints', async () => {
+  it('batches linked lookups (including closed), bounds concurrency to 4, and preserves order on 20 complaints', async () => {
     const originalFetch = globalThis.fetch;
     const urls: URL[] = [];
     let inFlight = 0;
@@ -868,9 +868,13 @@ describe('ConversationManager', () => {
       const where = url.searchParams.get('$where') ?? '';
       if (where.startsWith('unique_key in (')) {
         const keys = [...where.matchAll(/'(\d+)'/g)].map((m) => m[1]);
-        return new Response(JSON.stringify(keys.map((k) => ({
-          unique_key: k, created_date: '2026-03-01T12:00:00', complaint_type: 'Street Condition', status: 'In Progress',
-        }))), { status: 200 });
+        return new Response(JSON.stringify(keys.map((k) => (
+          k === '60000'
+            ? { unique_key: k, created_date: '2026-03-01T12:00:00', complaint_type: 'Street Condition', status: 'Open' }
+            : Number(k) >= 60000
+              ? { unique_key: k, created_date: '2026-03-01T12:00:00', complaint_type: 'Street Condition', status: 'Closed', resolution_description: 'Repaired by DOT.' }
+              : { unique_key: k, created_date: '2026-03-01T12:00:00', complaint_type: 'Street Condition', status: 'In Progress' }
+        ))), { status: 200 });
       }
       const m = where.match(/latitude between ([0-9.]+) and ([0-9.]+)/);
       const midLat = m ? ((Number(m[1]) + Number(m[2])) / 2).toFixed(5) : '40.75800';
@@ -911,16 +915,18 @@ describe('ConversationManager', () => {
       assert.equal(maxConcurrent, 4, `expected peak concurrency 4, got ${maxConcurrent}`);
       const batchCalls = urls.filter((u) => (u.searchParams.get('$where') ?? '').startsWith('unique_key in ('));
       assert.equal(batchCalls.length, 1);
-      assert.equal(batchCalls[0].searchParams.get('$limit'), '10');
-      assert.ok(!(batchCalls[0].searchParams.get('$where') ?? '').includes('60000'), 'closed keys must not be queried');
+      assert.equal(batchCalls[0].searchParams.get('$limit'), '15');
+      assert.ok((batchCalls[0].searchParams.get('$where') ?? '').includes('60000'), 'closed keys must be queried');
       assert.equal(preparedDuringTrack.filter((s) => /SELECT \* FROM complaints WHERE id = \?/i.test(s)).length, 0);
 
       const outLines = out.split('\n').slice(2);
-      assert.equal(outLines.length, 20);
-      assert.deepEqual(outLines.map((l) => Number(l.match(/^#(\d+)/)?.[1])), [...createdIds].reverse());
-      assert.ok(outLines.some((l) => l.includes('(SR 311-20000000): closed')));
-      assert.ok(outLines.some((l) => l.includes('(SR 311-20000001): Closed')));
+      const complaintLines = outLines.filter((l) => l.startsWith('#'));
+      assert.equal(complaintLines.length, 20);
+      assert.deepEqual(complaintLines.map((l) => Number(l.match(/^#(\d+)/)?.[1])), [...createdIds].reverse());
+      assert.ok(complaintLines.some((l) => l.includes('(SR 311-20000000): Open')));
+      assert.ok(out.includes('(SR 311-20000001): Closed\n   Repaired by DOT.'));
       assert.equal(getComplaint(createdIds[0])!.nycStatus, 'In Progress');
+      assert.equal(getComplaint(createdIds[10])!.nycStatus, 'Open');
       assert.ok(getComplaint(createdIds[19])!.nycUniqueKey !== null);
     } finally {
       db.prepare = origPrepare;
@@ -928,7 +934,7 @@ describe('ConversationManager', () => {
     }
   });
 
-  it('falls back to findCandidates when an active linked key is missing and isolates partial fetch failures', async () => {
+  it('falls back to findCandidates when a linked key is missing, retains resolution on re-track, and isolates partial fetch failures', async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (input: string | URL | Request) => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
@@ -960,12 +966,17 @@ describe('ConversationManager', () => {
       const missingId = seed(40.758, { nycUniqueKey: '90002', nycStatus: 'Open' });
       const failingId = seed(40.785);
 
-      const out = await new ConversationManager(undefined, false, mockGenerate([])).trackComplaints();
+      const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+      const out = await mgr.trackComplaints();
       assert.ok(out.includes(`#${okId} Pothole: Closed`) && out.includes('Repaired by DOT.'), `got: ${out}`);
       assert.ok(out.includes(`#${missingId} Pothole: Open - Street Condition`), `got: ${out}`);
       assert.ok(out.includes(`#${failingId} Pothole: couldn't reach NYC Open Data (simulated network failure).`), `got: ${out}`);
       assert.equal(getComplaint(okId)!.nycStatus, 'Closed');
       assert.equal(getComplaint(missingId)!.nycUniqueKey, '90099');
+
+      // Re-tracking an already-closed complaint still prints its resolution description.
+      const secondOut = await mgr.trackComplaints();
+      assert.ok(secondOut.includes(`#${okId} Pothole: Closed\n   Repaired by DOT.`), `got: ${secondOut}`);
     } finally {
       globalThis.fetch = originalFetch;
     }

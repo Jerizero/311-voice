@@ -577,8 +577,8 @@ export class ConversationManager {
 
     const outputByIndex: string[][] = new Array(filed.length);
     const pendingUpdates: ComplaintTrackingUpdate[] = [];
-    const activeLinked: Array<{ idx: number; key: string }> = [];
-    const activeLinkedKeys: string[] = [];
+    const linked: Array<{ idx: number; key: string }> = [];
+    const linkedKeys: string[] = [];
     const seenKeys = new Set<string>();
     const unlinkedIndices: number[] = [];
     const labels = filed.map((c) => {
@@ -588,14 +588,10 @@ export class ConversationManager {
 
     for (let i = 0; i < filed.length; i++) {
       const c = filed[i];
-      if (c.nycUniqueKey && c.nycStatus?.trim().toLowerCase() === 'closed') {
-        outputByIndex[i] = [`${labels[i].label}: ${c.nycStatus}`];
-        continue;
-      }
       const key = c.nycUniqueKey ? normalizeUniqueKey(c.nycUniqueKey) : null;
       if (key) {
-        activeLinked.push({ idx: i, key });
-        if (!seenKeys.has(key)) { seenKeys.add(key); activeLinkedKeys.push(key); }
+        linked.push({ idx: i, key });
+        if (!seenKeys.has(key)) { seenKeys.add(key); linkedKeys.push(key); }
       } else {
         unlinkedIndices.push(i);
       }
@@ -684,8 +680,8 @@ export class ConversationManager {
     const batchResults = new Map<string, TrackedSR>();
     const batchErrors = new Map<string, unknown>();
     const tasks: Array<() => Promise<void>> = [];
-    for (let i = 0; i < activeLinkedKeys.length; i += UNIQUE_KEY_BATCH_SIZE) {
-      const chunk = activeLinkedKeys.slice(i, i + UNIQUE_KEY_BATCH_SIZE);
+    for (let i = 0; i < linkedKeys.length; i += UNIQUE_KEY_BATCH_SIZE) {
+      const chunk = linkedKeys.slice(i, i + UNIQUE_KEY_BATCH_SIZE);
       tasks.push(async () => {
         try {
           for (const [k, sr] of await getStatusesByUniqueKeys(chunk, 1)) batchResults.set(k, sr);
@@ -698,7 +694,7 @@ export class ConversationManager {
     await runWithConcurrency(tasks, DEFAULT_TRACKING_CONCURRENCY);
 
     const fallbackIndices: number[] = [];
-    for (const { idx, key } of activeLinked) {
+    for (const { idx, key } of linked) {
       const { label } = labels[idx];
       if (batchErrors.has(key)) {
         const err = batchErrors.get(key);
