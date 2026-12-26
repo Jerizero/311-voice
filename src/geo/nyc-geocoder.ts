@@ -66,11 +66,38 @@ export const NON_TRADITIONAL_LOCATION_TYPES: ReadonlySet<NYCLocation['locationTy
   'landmark',
 ]);
 
+const MAX_LOCATION_PARSE_LENGTH = 512;
+
 const INTERSECTION_RE = /\band\b|\s&\s|\bat\b.*\bat\b|\bintersection\b|\bcorner of\b/i;
-const HOUSE_NUMBERED_STREET_RE = /^\s*\d+(?:-\d+)?\s+(?=.*[a-z])\S/i;
+const HOUSE_NUMBER_PREFIX_RE = /^\d+(?:-\d+)?\s+(\S.*)$/;
+const HAS_LETTER_RE = /[a-z]/i;
 const TRAILING_LOCALE_RE =
   /,\s*(?:manhattan|brooklyn|queens|(?:the\s+)?bronx|staten island|new york city|new york|nyc|ny)\s*$/i;
 const LEADING_PREP_RE = /^(?:(?:at|in|on|near|by)\s+)?(?:the\s+)?/i;
+
+const CROSS_STREET_PATTERNS: ReadonlyArray<{
+  connector: RegExp;
+  leadingPrefix: RegExp;
+}> = [
+  { connector: /\s+(?:and|&)\s+/i, leadingPrefix: /^corner of(?:\s+|$)/i },
+  { connector: /\s+(?:at|@)\s+/i, leadingPrefix: /^at(?:\s+|$)/i },
+];
+
+/**
+ * Normalizes a location string for linear-time pattern classification by trimming,
+ * collapsing repeated whitespace runs to a single space, and bounding length.
+ */
+function normalizeLocationForParsing(input: string): string {
+  const collapsed = input.trim().replace(/\s+/g, ' ');
+  return collapsed.length > MAX_LOCATION_PARSE_LENGTH
+    ? collapsed.slice(0, MAX_LOCATION_PARSE_LENGTH).trimEnd()
+    : collapsed;
+}
+
+function isHouseNumberedStreet(normalized: string): boolean {
+  const match = HOUSE_NUMBER_PREFIX_RE.exec(normalized);
+  return match !== null && HAS_LETTER_RE.test(match[1]);
+}
 
 /**
  * Detects the type of location from natural language input.
@@ -79,10 +106,10 @@ const LEADING_PREP_RE = /^(?:(?:at|in|on|near|by)\s+)?(?:the\s+)?/i;
  * then non-traditional places (bridges, parks, landmarks).
  */
 export function detectLocationType(input: string): NYCLocation['locationType'] {
-  const normalized = input.trim();
+  const normalized = normalizeLocationForParsing(input);
 
   if (INTERSECTION_RE.test(normalized)) return 'intersection';
-  if (HOUSE_NUMBERED_STREET_RE.test(normalized)) return 'street_address';
+  if (isHouseNumberedStreet(normalized)) return 'street_address';
   if (/bridge/i.test(normalized)) return 'bridge';
   if (/park\b/i.test(normalized)) return 'park';
   if (/plaza|square|circle|monument|statue|terminal|station/i.test(normalized)) return 'landmark';
@@ -91,22 +118,26 @@ export function detectLocationType(input: string): NYCLocation['locationType'] {
 }
 
 /**
- * Extracts cross streets from intersection descriptions
+ * Extracts cross streets from intersection descriptions using linear delimiter scans.
  */
 export function extractCrossStreets(input: string): { street1: string; street2: string } | null {
-  // Pattern: "X and Y" or "X & Y" or "corner of X and Y"
-  const patterns = [
-    /(?:corner of\s+)?(.+?)\s+(?:and|&)\s+(.+?)(?:,|$)/i,
-    /(?:at\s+)?(.+?)\s+(?:at|@)\s+(.+?)(?:,|$)/i,
-  ];
+  const normalized = normalizeLocationForParsing(input);
+  if (!normalized) return null;
 
-  for (const pattern of patterns) {
-    const match = input.match(pattern);
-    if (match) {
-      return {
-        street1: match[1].trim(),
-        street2: match[2].trim(),
-      };
+  // Pattern: "X and Y", "X & Y", "corner of X and Y", "X at Y", "X @ Y", "at X at Y"
+  for (const { connector, leadingPrefix } of CROSS_STREET_PATTERNS) {
+    const match = connector.exec(normalized);
+    if (!match) continue;
+
+    const rawStreet1 = normalized.slice(0, match.index);
+    const rawStreet2 = normalized.slice(match.index + match[0].length);
+
+    const street1 = rawStreet1.replace(leadingPrefix, '').trim();
+    const commaIdx = rawStreet2.indexOf(',');
+    const street2 = (commaIdx === -1 ? rawStreet2 : rawStreet2.slice(0, commaIdx)).trim();
+
+    if (street1 && street2) {
+      return { street1, street2 };
     }
   }
 
@@ -588,10 +619,8 @@ const NYC_LANDMARKS: Record<string, { lat: number; lng: number; address: string;
 function matchKnownLandmark(
   input: string
 ): [string, (typeof NYC_LANDMARKS)[string]] | null {
-  let candidate = input
+  let candidate = normalizeLocationForParsing(input)
     .toLowerCase()
-    .trim()
-    .replace(/\s+/g, ' ')
     .replace(/[.\s]+$/, '')
     .replace(LEADING_PREP_RE, '');
 
