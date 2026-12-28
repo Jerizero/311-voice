@@ -66,13 +66,21 @@ export const NON_TRADITIONAL_LOCATION_TYPES: ReadonlySet<NYCLocation['locationTy
   'landmark',
 ]);
 
-const MAX_LOCATION_PARSE_LENGTH = 512;
-
 const INTERSECTION_RE = /\band\b|\s&\s|\bat\b.*\bat\b|\bintersection\b|\bcorner of\b/i;
 const HOUSE_NUMBER_PREFIX_RE = /^\d+(?:-\d+)?\s+(\S.*)$/;
 const HAS_LETTER_RE = /[a-z]/i;
-const TRAILING_LOCALE_RE =
-  /,\s*(?:manhattan|brooklyn|queens|(?:the\s+)?bronx|staten island|new york city|new york|nyc|ny)\s*$/i;
+const TRAILING_LOCALES: ReadonlySet<string> = new Set([
+  'manhattan',
+  'brooklyn',
+  'queens',
+  'bronx',
+  'the bronx',
+  'staten island',
+  'new york city',
+  'new york',
+  'nyc',
+  'ny',
+]);
 const LEADING_PREP_RE = /^(?:(?:at|in|on|near|by)\s+)?(?:the\s+)?/i;
 
 const CROSS_STREET_PATTERNS: ReadonlyArray<{
@@ -84,14 +92,11 @@ const CROSS_STREET_PATTERNS: ReadonlyArray<{
 ];
 
 /**
- * Normalizes a location string for linear-time pattern classification by trimming,
- * collapsing repeated whitespace runs to a single space, and bounding length.
+ * Normalizes a location string for linear-time pattern classification by trimming
+ * and collapsing repeated whitespace runs to a single space without truncating.
  */
 function normalizeLocationForParsing(input: string): string {
-  const collapsed = input.trim().replace(/\s+/g, ' ');
-  return collapsed.length > MAX_LOCATION_PARSE_LENGTH
-    ? collapsed.slice(0, MAX_LOCATION_PARSE_LENGTH).trimEnd()
-    : collapsed;
+  return input.trim().replace(/\s+/g, ' ');
 }
 
 function isHouseNumberedStreet(normalized: string): boolean {
@@ -619,13 +624,20 @@ const NYC_LANDMARKS: Record<string, { lat: number; lng: number; address: string;
 function matchKnownLandmark(
   input: string
 ): [string, (typeof NYC_LANDMARKS)[string]] | null {
-  let candidate = normalizeLocationForParsing(input)
-    .toLowerCase()
-    .replace(/[.\s]+$/, '')
-    .replace(LEADING_PREP_RE, '');
+  let candidate = normalizeLocationForParsing(input).toLowerCase();
 
-  while (TRAILING_LOCALE_RE.test(candidate)) {
-    candidate = candidate.replace(TRAILING_LOCALE_RE, '').trim();
+  let end = candidate.length;
+  while (end > 0 && (candidate[end - 1] === '.' || candidate[end - 1] === ' ')) {
+    end--;
+  }
+  candidate = candidate.slice(0, end).replace(LEADING_PREP_RE, '');
+
+  while (true) {
+    const commaIdx = candidate.lastIndexOf(',');
+    if (commaIdx === -1) break;
+    const suffix = candidate.slice(commaIdx + 1).trim();
+    if (!TRAILING_LOCALES.has(suffix)) break;
+    candidate = candidate.slice(0, commaIdx).trimEnd();
   }
 
   if (candidate && Object.prototype.hasOwnProperty.call(NYC_LANDMARKS, candidate)) {

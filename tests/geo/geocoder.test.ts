@@ -248,4 +248,27 @@ describe('geocodeNYCLocation guarded landmark lookup', () => {
     }
     assert.equal(fetchCalled, false);
   });
+
+  it('does not truncate overlong inputs into false landmark matches and stays linear-time', async () => {
+    process.env.GEO_OFFLINE = '1';
+
+    const dotPaddedGarbage = 'Central Park' + '.'.repeat(500) + 'garbage';
+    const res = await geocodeNYCLocation(dotPaddedGarbage);
+    assert.equal(res.success, false);
+    assert.equal(res.location?.latitude, undefined);
+
+    const longDotPadded = 'Central Park' + '.'.repeat(50000) + 'garbage';
+    const startDots = performance.now();
+    const dotRes = await geocodeNYCLocation(longDotPadded);
+    const dotElapsedMs = performance.now() - startDots;
+    assert.equal(dotRes.success, false);
+    assert.ok(dotElapsedMs < 50, `Expected < 50 ms, took ${dotElapsedMs.toFixed(2)} ms`);
+
+    const longCross = 'a'.repeat(600) + ' and Broadway';
+    assert.equal(detectLocationType(longCross), 'intersection');
+    assert.deepEqual(extractCrossStreets(longCross), {
+      street1: 'a'.repeat(600),
+      street2: 'Broadway',
+    });
+  });
 });
