@@ -4,6 +4,7 @@ export const illegalParkingTemplate: ComplaintTemplate = {
   type: 'illegal-parking',
   displayName: 'Illegal Parking',
   description: 'Report a vehicle parked illegally on public property',
+  locationField: 'location',
   requiredFields: [
     {
       name: 'location',

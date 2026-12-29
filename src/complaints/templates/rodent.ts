@@ -4,6 +4,7 @@ export const rodentTemplate: ComplaintTemplate = {
   type: 'rodent',
   displayName: 'Rat or Mouse Sighting',
   description: 'Report rats, mice, or conditions that attract rodents',
+  locationField: 'address',
   requiredFields: [
     {
       name: 'address',

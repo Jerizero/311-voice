@@ -1,5 +1,6 @@
 import type { ComplaintTemplate, ConversationMessage } from '../complaints/types.js';
 import { getAllTemplates } from '../complaints/templates/index.js';
+import { hasFieldValue, formatFieldValue } from '../complaints/fields.js';
 
 export function buildClassificationPrompt(userMessage: string, history: ConversationMessage[]): string {
   const templateInfo = getAllTemplates()
@@ -56,7 +57,7 @@ export function buildFollowUpPrompt(
   history: ConversationMessage[]
 ): string {
   const required = template.requiredFields
-    .filter(f => gatheredFields[f.name] === undefined || gatheredFields[f.name] === null)
+    .filter(f => !hasFieldValue(gatheredFields[f.name]))
     .map(f => {
       if (f.type === 'select' && f.options) {
         return `- ${f.label} (options: ${f.options.join(', ')})`;
@@ -65,14 +66,14 @@ export function buildFollowUpPrompt(
     });
 
   const optional = template.optionalFields
-    .filter(f => gatheredFields[f.name] === undefined || gatheredFields[f.name] === null)
+    .filter(f => !hasFieldValue(gatheredFields[f.name]))
     .map(f => `- ${f.label} (optional)`);
 
   const gathered = Object.entries(gatheredFields)
-    .filter(([_, v]) => v !== null && v !== undefined)
+    .filter(([_, v]) => hasFieldValue(v))
     .map(([k, v]) => {
       const field = [...template.requiredFields, ...template.optionalFields].find(f => f.name === k);
-      return `- ${field?.label || k}: ${v}`;
+      return `- ${field?.label || k}: ${formatFieldValue(v as string | boolean)}`;
     });
 
   const historyText = history.slice(-6) // Last 6 messages for context
@@ -145,15 +146,15 @@ export function buildConfirmationSummary(
 
   for (const field of template.requiredFields) {
     const value = fields[field.name];
-    lines.push(`${field.label}: ${value ?? '(not provided)'}`);
+    lines.push(`${field.label}: ${hasFieldValue(value) ? formatFieldValue(value) : '(not provided)'}`);
   }
 
-  const optionalWithValues = template.optionalFields.filter(f => fields[f.name]);
+  const optionalWithValues = template.optionalFields.filter(f => hasFieldValue(fields[f.name]));
   if (optionalWithValues.length > 0) {
     lines.push('');
     lines.push('Additional info:');
     for (const field of optionalWithValues) {
-      lines.push(`  ${field.label}: ${fields[field.name]}`);
+      lines.push(`  ${field.label}: ${formatFieldValue(fields[field.name] as string | boolean)}`);
     }
   }
 

@@ -26,6 +26,7 @@ export interface ComplaintTemplate {
   type: ComplaintType;
   displayName: string;
   description: string;
+  locationField: string;
   requiredFields: Field[];
   optionalFields: Field[];
   portalCategory: string;
