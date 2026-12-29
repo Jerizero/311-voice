@@ -4,6 +4,7 @@ export const snowIceTemplate: ComplaintTemplate = {
   type: 'snow-ice',
   displayName: 'Snow or Ice on Sidewalk',
   description: 'Report uncleared snow or ice on a sidewalk',
+  locationField: 'address',
   requiredFields: [
     {
       name: 'address',

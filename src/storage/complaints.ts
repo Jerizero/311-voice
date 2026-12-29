@@ -150,3 +150,9 @@ export function listComplaints(filters?: {
   const rows = stmt.all(...params) as DbComplaint[];
   return rows.map(toComplaintData);
 }
+
+export function deleteComplaint(id: number): boolean {
+  const stmt = getDb().prepare('DELETE FROM complaints WHERE id = ?');
+  const result = stmt.run(id);
+  return result.changes > 0;
+}
