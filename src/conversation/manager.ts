@@ -663,6 +663,9 @@ export class ConversationManager {
     if (pendingChoices.length > 0) {
       this.state.pendingCandidateChoices = pendingChoices;
       lines.push('', ...this.formatCandidatePrompt(pendingChoices[0]));
+      const output = lines.join('\n');
+      this.state.messages.push({ role: 'assistant', content: output });
+      return output;
     }
     return lines.join('\n');
   }

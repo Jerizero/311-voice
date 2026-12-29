@@ -430,6 +430,7 @@ describe('ConversationManager', () => {
       assert.ok(urls[0].searchParams.get('$where')?.includes("'2026-02-28T07:00:00' and '2026-03-04T07:00:00'"));
       assert.ok(out.includes('9001') && out.includes('9002'));
       assert.equal(promptLabel(mgr.getState()), 'pick 1-2, or skip> ');
+      assert.deepEqual(mgr.getState().messages.at(-1), { role: 'assistant', content: out });
 
       // getState() deep-clones pendingCandidateChoices and nested candidates
       const snapshot = mgr.getState();
