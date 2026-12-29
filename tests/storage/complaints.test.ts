@@ -39,4 +39,27 @@ describe('complaints storage', () => {
     assert.equal(fetched.fields.hasIssue, true);
     assert.equal(fetched.fields.notes, null);
   });
+
+  it('clears nycUniqueKey, nycStatus, and nycCheckedAt when updated with null', () => {
+    const c = createComplaint('pothole', { location: '5th Ave', surface: 'Street/roadway' });
+    const linked = updateComplaint(c.id!, {
+      status: 'submitted',
+      nycUniqueKey: '61234567',
+      nycStatus: 'Open',
+      nycCheckedAt: new Date('2026-03-01T12:00:00.000Z'),
+    });
+    assert.equal(linked?.nycUniqueKey, '61234567');
+    assert.equal(linked?.nycStatus, 'Open');
+    assert.ok(linked?.nycCheckedAt);
+
+    const cleared = updateComplaint(c.id!, {
+      nycUniqueKey: null,
+      nycStatus: null,
+      nycCheckedAt: null,
+    });
+    assert.ok(cleared);
+    assert.equal(cleared.nycUniqueKey, null);
+    assert.equal(cleared.nycStatus, null);
+    assert.equal(cleared.nycCheckedAt, null);
+  });
 });

@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import type { ComplaintType } from '../complaints/types.js';
+import type { ComplaintTemplate, ComplaintType } from '../complaints/types.js';
 import { getTemplate } from '../complaints/templates/index.js';
-import { geocodeNYCLocation } from '../geo/nyc-geocoder.js';
+import { hasFieldValue, formatFieldValue } from '../complaints/fields.js';
+import { geocodeNYCLocation, NON_TRADITIONAL_LOCATION_TYPES } from '../geo/nyc-geocoder.js';
 import { isNonTraditionalAddress } from './portal-helpers.js';
 import { PORTAL_URLS } from './selectors.js';
 import { logger } from '../utils/logger.js';
@@ -11,10 +12,10 @@ const ALLOWED_PORTAL_HOST = 'portal.311.nyc.gov';
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 /** Field names, across templates, that hold the incident location. */
-const LOCATION_FIELD_KEYS = ['address', 'location', 'intersection', 'crossStreets'];
+const LOCATION_FIELD_KEYS = ['address', 'buildingAddress', 'location', 'intersection', 'crossStreets'];
 
 /** Geocoder location types that the portal can't pin from a text search alone. */
-const MANUAL_PIN_TYPES = ['intersection', 'bridge', 'landmark', 'park'];
+const MANUAL_PIN_TYPES = NON_TRADITIONAL_LOCATION_TYPES;
 
 export interface HandoffField {
   label: string;
@@ -45,7 +46,14 @@ export interface HandoffPacket {
 }
 
 /** Pull the incident-location string out of a complaint's fields, if present. */
-export function extractLocationValue(fields: Record<string, string | boolean | null>): string | null {
+export function extractLocationValue(
+  fields: Record<string, string | boolean | null>,
+  template?: ComplaintTemplate
+): string | null {
+  if (template?.locationField) {
+    const v = fields[template.locationField];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
   for (const key of LOCATION_FIELD_KEYS) {
     const v = fields[key];
     if (typeof v === 'string' && v.trim()) return v.trim();
@@ -65,19 +73,18 @@ function buildDescription(
   // Append any detail fields that aren't the location itself.
   const detailParts: string[] = [];
   for (const f of [...template.requiredFields, ...template.optionalFields]) {
-    if (LOCATION_FIELD_KEYS.includes(f.name)) continue;
+    if (f.name === template.locationField || LOCATION_FIELD_KEYS.includes(f.name)) continue;
     const v = fields[f.name];
-    if (v !== undefined && v !== null && String(v).trim() !== '') {
-      detailParts.push(`${f.label}: ${v}`);
+    if (hasFieldValue(v)) {
+      detailParts.push(`${f.label}: ${formatFieldValue(v)}`);
     }
   }
   if (detailParts.length > 0) desc += ' ' + detailParts.join('. ') + '.';
 
-  if (ctx.locationInput) {
-    const lower = ctx.locationInput.toLowerCase();
-    if (lower.includes('bridge')) {
+  if (ctx.locationInput && isNonTraditionalAddress(ctx.locationInput)) {
+    if (/bridge/i.test(ctx.locationInput)) {
       desc += ' Note: this is a pedestrian bridge/walkway requiring city maintenance.';
-    } else if (isNonTraditionalAddress(ctx.locationInput)) {
+    } else {
       desc += ' Note: this is an intersection/non-standard location.';
     }
   }
@@ -95,7 +102,7 @@ export async function prepareHandoff(
 ): Promise<HandoffPacket> {
   const template = getTemplate(type);
   const portalUrl = PORTAL_URLS[type] || DEFAULT_PORTAL;
-  const locationInput = extractLocationValue(fields);
+  const locationInput = extractLocationValue(fields, template);
 
   let latitude: number | undefined;
   let longitude: number | undefined;
@@ -114,7 +121,7 @@ export async function prepareHandoff(
         borough = geo.location.borough;
         formattedAddress = geo.location.formattedAddress;
         geocodeConfidence = geo.location.confidence;
-        if (MANUAL_PIN_TYPES.includes(geo.location.locationType)) needsManualPin = true;
+        if (MANUAL_PIN_TYPES.has(geo.location.locationType)) needsManualPin = true;
       }
     } catch (error) {
       logger.debug('  → Geocoding failed, continuing without coordinates:', error);
@@ -124,8 +131,8 @@ export async function prepareHandoff(
   const fieldSummary: HandoffField[] = [];
   for (const f of [...template.requiredFields, ...template.optionalFields]) {
     const v = fields[f.name];
-    if (v !== undefined && v !== null && String(v).trim() !== '') {
-      fieldSummary.push({ label: f.label, value: String(v) });
+    if (hasFieldValue(v)) {
+      fieldSummary.push({ label: f.label, value: formatFieldValue(v) });
     }
   }
 

@@ -4,6 +4,7 @@ export const graffitiTemplate: ComplaintTemplate = {
   type: 'graffiti',
   displayName: 'Graffiti',
   description: 'Report graffiti on a building or public property',
+  locationField: 'address',
   requiredFields: [
     {
       name: 'address',
@@ -28,4 +29,5 @@ export const graffitiTemplate: ComplaintTemplate = {
     },
   ],
   portalCategory: 'Graffiti',
+  openDataComplaintTypes: ['Graffiti'],
 };

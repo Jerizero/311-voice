@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
@@ -7,8 +7,11 @@ import {
   getBrowserOpenCommand,
   openInBrowser,
   formatHandoff,
+  extractLocationValue,
+  prepareHandoff,
   type HandoffPacket,
 } from '../../src/submission/assisted.js';
+import { getAllTemplates, getTemplate } from '../../src/complaints/templates/index.js';
 import { PORTAL_URLS } from '../../src/submission/selectors.js';
 
 class FakeChildProcess extends EventEmitter {
@@ -213,5 +216,129 @@ describe('formatHandoff', () => {
     const output = formatHandoff(packet, true);
     assert.ok(output.includes('1. I opened the NYC 311 form in your browser.'));
     assert.ok(!output.includes(packet.portalUrl));
+  });
+});
+
+describe('extractLocationValue and template locationField', () => {
+  it('resolves a declared required locationField for every registered template', () => {
+    const allTemplates = getAllTemplates();
+    assert.equal(allTemplates.length, 10);
+
+    for (const template of allTemplates) {
+      const requiredNames = template.requiredFields.map((f) => f.name);
+      assert.ok(
+        requiredNames.includes(template.locationField),
+        `${template.type}: locationField "${template.locationField}" must be in requiredFields`
+      );
+
+      const fields = { [template.locationField]: '  123 Main Street  ' };
+      assert.equal(extractLocationValue(fields, template), '123 Main Street', `${template.type} with template`);
+      assert.equal(extractLocationValue(fields), '123 Main Street', `${template.type} without template`);
+    }
+  });
+
+  it('prefers template.locationField over legacy fallback keys and handles empty values', () => {
+    const customTemplate = { ...getTemplate('heat-hot-water'), locationField: 'customLocation' };
+    assert.equal(
+      extractLocationValue({ customLocation: ' 456 Oak Ave ', address: '123 Main St' }, customTemplate),
+      '456 Oak Ave'
+    );
+    assert.equal(extractLocationValue({ buildingAddress: '   ' }, getTemplate('heat-hot-water')), null);
+    assert.equal(extractLocationValue({ buildingAddress: null }), null);
+  });
+});
+
+describe('prepareHandoff for heat-hot-water', () => {
+  it('geocodes buildingAddress, avoids duplicating it, and formats boolean fields', async () => {
+    const prevOffline = process.env.GEO_OFFLINE;
+    process.env.GEO_OFFLINE = '1';
+    try {
+      const baseFields = {
+        buildingAddress: '  123 Main Street  ',
+        apartmentNumber: '4B',
+        issueType: 'Heat',
+        scope: 'My apartment only',
+      };
+
+      const packetFalse = await prepareHandoff('heat-hot-water', {
+        ...baseFields,
+        landlordContacted: false,
+      });
+
+      assert.equal(packetFalse.locationInput, '123 Main Street');
+      assert.equal(packetFalse.formattedAddress, '123 Main Street, New York, NY');
+      assert.ok(packetFalse.geocodeConfidence > 0);
+      assert.ok(packetFalse.description.startsWith('No Heat or Hot Water at 123 Main Street, New York, NY.'));
+      assert.ok(!packetFalse.description.includes('Building address:'));
+      assert.ok(packetFalse.description.includes('Have you contacted your landlord?: No'));
+      assert.ok(!packetFalse.description.includes('false'));
+      assert.deepEqual(
+        packetFalse.fields.find((f) => f.label === 'Have you contacted your landlord?'),
+        { label: 'Have you contacted your landlord?', value: 'No' }
+      );
+
+      const formatted = formatHandoff(packetFalse, false);
+      assert.ok(formatted.includes('2. In the address box, enter "123 Main Street, New York, NY"'));
+      assert.ok(!formatted.includes('2. Enter the location on the form.'));
+
+      const packetTrue = await prepareHandoff('heat-hot-water', {
+        ...baseFields,
+        landlordContacted: true,
+      });
+      assert.ok(packetTrue.description.includes('Have you contacted your landlord?: Yes'));
+      assert.deepEqual(
+        packetTrue.fields.find((f) => f.label === 'Have you contacted your landlord?'),
+        { label: 'Have you contacted your landlord?', value: 'Yes' }
+      );
+    } finally {
+      if (prevOffline === undefined) {
+        delete process.env.GEO_OFFLINE;
+      } else {
+        process.env.GEO_OFFLINE = prevOffline;
+      }
+    }
+  });
+});
+
+describe('prepareHandoff', () => {
+  const originalGeoOffline = process.env.GEO_OFFLINE;
+  afterEach(() => {
+    if (originalGeoOffline === undefined) delete process.env.GEO_OFFLINE;
+    else process.env.GEO_OFFLINE = originalGeoOffline;
+  });
+
+  it('sets needsManualPin: false and omits bridge notes for standard NYC street addresses', async () => {
+    process.env.GEO_OFFLINE = '1';
+    const addresses = [
+      '123 Broadway, SoHo',
+      '200 Central Park South',
+      '2 Columbus Circle',
+      '31-10 Steinway St, Astoria',
+      '100 Park Ave',
+      '50 Bridge St, Brooklyn',
+      '41-15 44th St',
+      '37-12 90th St, Queens',
+      '100 West 42nd St',
+    ];
+    for (const address of addresses) {
+      const handoff = await prepareHandoff('snow-ice', { address });
+      assert.equal(handoff.needsManualPin, false, address);
+      assert.ok(!handoff.description.includes('pedestrian bridge'), address);
+      assert.ok(!handoff.description.includes('non-standard location'), address);
+    }
+  });
+
+  it('keeps needsManualPin: true and bridge note for non-traditional landmarks and bridges', async () => {
+    process.env.GEO_OFFLINE = '1';
+    const bridge = await prepareHandoff('snow-ice', { address: 'Brooklyn Bridge' });
+    assert.equal(bridge.needsManualPin, true);
+    assert.ok(bridge.description.includes('pedestrian bridge/walkway'));
+
+    for (const place of ['Central Park', 'Times Square', '135th and Broadway']) {
+      const handoff = await prepareHandoff('snow-ice', { address: place });
+      assert.equal(handoff.needsManualPin, true, place);
+      assert.ok(handoff.description.includes('non-standard location'), place);
+      assert.ok(!handoff.description.includes('pedestrian bridge'), place);
+    }
   });
 });

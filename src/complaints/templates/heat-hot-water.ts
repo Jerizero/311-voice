@@ -4,6 +4,7 @@ export const heatHotWaterTemplate: ComplaintTemplate = {
   type: 'heat-hot-water',
   displayName: 'No Heat or Hot Water',
   description: 'Report lack of heat or hot water in a residential building',
+  locationField: 'buildingAddress',
   requiredFields: [
     {
       name: 'buildingAddress',
@@ -47,4 +48,5 @@ export const heatHotWaterTemplate: ComplaintTemplate = {
     },
   ],
   portalCategory: 'Heat or Hot Water',
+  openDataComplaintTypes: ['HEAT/HOT WATER'],
 };
