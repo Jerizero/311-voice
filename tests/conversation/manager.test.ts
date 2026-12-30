@@ -496,6 +496,29 @@ describe('ConversationManager', () => {
     }
   });
 
+  it('prompts instead of auto-linking a close candidate created before submittedAt', async () => {
+    const originalFetch = globalThis.fetch;
+    // Same address (0m away), created 3h before submittedAt (2026-03-01T12:00Z = 07:00 EST)
+    globalThis.fetch = (async () => new Response(JSON.stringify([
+      { unique_key: '7001', created_date: '2026-03-01T04:00:00.000', complaint_type: 'Illegal Parking', status: 'Closed', latitude: '40.7580', longitude: '-73.9855' },
+    ]), { status: 200 })) as typeof fetch;
+
+    try {
+      const c = createComplaint('illegal-parking', { address: '100 Main St' });
+      updateComplaint(c.id!, { status: 'confirmed', latitude: 40.758, longitude: -73.9855, submittedAt: new Date('2026-03-01T12:00:00.000Z') });
+
+      const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+      const out = await mgr.trackComplaints();
+
+      assert.ok(out.includes('7001'));
+      assert.equal(promptLabel(mgr.getState()), 'pick 1-1, or skip> ');
+      assert.equal(mgr.getState().pendingCandidateChoices?.length, 1);
+      assert.equal(getComplaint(c.id!)!.nycUniqueKey, null);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('confirmation summary copy aligns with yes / edit / cancel prompt', async () => {
     const gen = mockGenerate([CLASSIFY_SNOW_ICE]);
     const mgr = new ConversationManager(undefined, false, gen);

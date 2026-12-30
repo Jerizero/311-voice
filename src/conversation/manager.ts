@@ -19,7 +19,13 @@ import {
   deleteComplaint,
 } from '../storage/complaints.js';
 import { prepareHandoff, openInBrowser, formatHandoff, extractLocationValue } from '../submission/assisted.js';
-import { findCandidates, getStatusByUniqueKey, NYC_TIME_ZONE, type TrackedSR } from '../tracking/nyc-opendata.js';
+import {
+  findCandidates,
+  getStatusByUniqueKey,
+  NYC_TIME_ZONE,
+  toFloatingTimestamp,
+  type TrackedSR,
+} from '../tracking/nyc-opendata.js';
 import { extractCrossStreets } from '../geo/nyc-geocoder.js';
 import type { ComplaintData } from '../complaints/types.js';
 import { logger } from '../utils/logger.js';
@@ -568,7 +574,7 @@ export class ConversationManager {
     this.state.pendingCandidateChoices = [];
     const filed = listComplaints({ status: ['submitted', 'confirmed'] });
     if (filed.length === 0) {
-      return 'No filed complaints to track yet. File one and paste its SR number, then check back.';
+      return 'No filed complaints to track yet. Confirm and file one (or paste its SR number), then check back.';
     }
 
     const lines: string[] = ['Checking NYC Open Data...\n'];
@@ -630,12 +636,16 @@ export class ConversationManager {
           continue;
         }
 
+        const filedAfterLocal = toFloatingTimestamp(filedAfter, NYC_TIME_ZONE);
         const best = candidates[0];
         const typeMatches =
           best !== undefined && matchesComplaintType(best.complaintType, template.openDataComplaintTypes);
+        const createdOnOrAfterFiling = best !== undefined && best.createdDate >= filedAfterLocal;
         // Geo: confident within 120m. Cross-street: confident only if a single hit.
+        // Only auto-link candidates created at or after filedAfter; earlier lookback hits go to the picker.
         const confident =
           typeMatches &&
+          createdOnOrAfterFiling &&
           (mode === 'geo'
             ? best?.distanceMeters !== undefined && best.distanceMeters <= 120
             : candidates.length === 1);
