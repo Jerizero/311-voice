@@ -124,7 +124,7 @@ export function updateComplaint(
 
 export function listComplaints(filters?: {
   type?: ComplaintType;
-  status?: ComplaintStatus;
+  status?: ComplaintStatus | ComplaintStatus[];
   limit?: number;
 }): ComplaintData[] {
   let query = 'SELECT * FROM complaints WHERE 1=1';
@@ -135,8 +135,15 @@ export function listComplaints(filters?: {
     params.push(filters.type);
   }
   if (filters?.status) {
-    query += ' AND status = ?';
-    params.push(filters.status);
+    if (Array.isArray(filters.status)) {
+      if (filters.status.length === 0) return [];
+      const placeholders = filters.status.map(() => '?').join(', ');
+      query += ` AND status IN (${placeholders})`;
+      params.push(...filters.status);
+    } else {
+      query += ' AND status = ?';
+      params.push(filters.status);
+    }
   }
 
   query += ' ORDER BY created_at DESC, id DESC';
