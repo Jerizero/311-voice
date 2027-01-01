@@ -76,6 +76,16 @@ export function parseDraftCommand(input: string): DraftCommand | null {
 
 const MODEL_NAME = 'gemini-3.1-pro-preview';
 
+const LOCAL_CANCEL_PHRASES = new Set([
+  'cancel',
+  'nevermind',
+  'never mind',
+  'stop',
+  'abort',
+  'forget it',
+  'start over',
+]);
+
 export type GenerateFn = (prompt: string) => Promise<string>;
 
 /** Check whether a candidate's complaintType matches the template's Open Data types (case-insensitive). */
@@ -181,12 +191,16 @@ export class ConversationManager {
       extractedFields?: unknown;
       needsClarification?: boolean;
       clarificationQuestion?: string;
-      intent?: 'history' | 'cancel';
+      intent?: 'history' | 'track' | 'cancel';
       query?: string;
     }>(responseText);
 
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return "I couldn't understand that. Could you describe what you'd like to report?";
+    }
+
+    if (parsed.intent === 'track') {
+      return this.trackComplaints();
     }
 
     if (parsed.intent === 'history') {
@@ -231,7 +245,7 @@ export class ConversationManager {
     const template = getTemplate(this.state.currentComplaint!.type as ComplaintType);
 
     const lower = userMessage.toLowerCase().trim();
-    if (lower === 'cancel' || lower === 'nevermind' || lower === 'never mind') {
+    if (LOCAL_CANCEL_PHRASES.has(lower)) {
       this.reset();
       return 'Okay, cancelled. What would you like to do?';
     }
@@ -248,6 +262,17 @@ export class ConversationManager {
     const responseText = await this.generate(extractPrompt);
 
     const extracted = parseJsonResponse<Record<string, unknown>>(responseText);
+    if (extracted && typeof extracted === 'object' && !Array.isArray(extracted)) {
+      if (extracted.intent === 'cancel') {
+        this.reset();
+        return 'Okay, cancelled. What would you like to do?';
+      }
+
+      if (extracted.intent === 'switch') {
+        return this.handleSwitchIntent(userMessage, extracted.complaintType, extracted.extractedFields);
+      }
+    }
+
     let changed = false;
     if (extracted && typeof extracted === 'object' && !Array.isArray(extracted)) {
       for (const [key, value] of Object.entries(extracted)) {
@@ -284,6 +309,48 @@ export class ConversationManager {
       this.state.messages.push({ role: 'assistant', content: noChangeMessage });
       return noChangeMessage;
     }
+
+    if (this.hasAllRequiredFields()) {
+      return this.showConfirmation();
+    }
+
+    const followUp = await this.generateFollowUp();
+    this.state.messages.push({ role: 'assistant', content: followUp });
+    return followUp;
+  }
+
+  private async handleSwitchIntent(
+    userMessage: string,
+    rawType: unknown,
+    rawFields: unknown,
+  ): Promise<string> {
+    const validType =
+      typeof rawType === 'string' && getAllTemplates().some((t) => t.type === rawType)
+        ? (rawType as ComplaintType)
+        : null;
+
+    this.reset();
+    this.state.messages.push({ role: 'user', content: userMessage });
+
+    if (!validType) {
+      return this.classifyAndStart(userMessage);
+    }
+
+    const newTemplate = getTemplate(validType);
+    const newFieldByName = new Map(
+      [...newTemplate.requiredFields, ...newTemplate.optionalFields].map((f) => [f.name, f]),
+    );
+    const sanitized = sanitizeExtractedFields(rawFields);
+    const validatedFields: Record<string, string | boolean> = {};
+    for (const [key, value] of Object.entries(sanitized)) {
+      const field = newFieldByName.get(key);
+      if (!field) continue;
+      if (typeof value === 'boolean' && field.type !== 'boolean') continue;
+      validatedFields[key] = value;
+    }
+
+    this.state.currentComplaint = { type: validType };
+    this.state.gatheredFields = validatedFields;
 
     if (this.hasAllRequiredFields()) {
       return this.showConfirmation();

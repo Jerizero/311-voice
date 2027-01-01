@@ -23,8 +23,15 @@ import {
   mockGenerate,
   CLASSIFY_SNOW_ICE,
   CLASSIFY_SNOW_ICE_PARTIAL,
+  CLASSIFY_TRACK,
+  CLASSIFY_HISTORY,
   EXTRACT_LOCATION_TYPE,
+  EXTRACT_CANCEL,
+  EXTRACT_SWITCH_POTHOLE,
+  EXTRACT_SWITCH_POTHOLE_COMPLETE,
+  EXTRACT_SWITCH_MISSING_TYPE,
   FOLLOW_UP_LOCATION,
+  FOLLOW_UP_POTHOLE_SURFACE,
   MALFORMED_RESPONSE,
 } from '../helpers/mock-generate.js';
 
@@ -848,6 +855,73 @@ describe('ConversationManager', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it('routes natural-language track intent to trackComplaints and history intent to showHistory', async () => {
+    const c = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
+    updateComplaint(c.id!, {
+      status: 'submitted', confirmationNumber: '311-90000001',
+      nycUniqueKey: '9001', submittedAt: new Date('2026-03-01T12:00:00.000Z'),
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify([{
+      unique_key: '9001', created_date: '2026-03-01T12:00:00',
+      complaint_type: 'Snow or Ice', status: 'Closed',
+    }]), { status: 200 })) as typeof fetch;
+
+    try {
+      const mgr = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_TRACK, CLASSIFY_HISTORY]));
+      const trackOut = await mgr.processMessage('did NYC update my snow complaint?');
+      assert.ok(trackOut.includes('Checking NYC Open Data') && trackOut.includes('Closed'), trackOut);
+      assert.equal(mgr.getState().currentComplaint, null);
+
+      const historyOut = await mgr.processMessage('list my saved complaints');
+      assert.ok(historyOut.includes('Your recent complaints') && historyOut.includes('311-90000001'), historyOut);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('escapes continueGathering on local cancel phrases and LLM cancel intent', async () => {
+    for (const phrase of ['  forget it  ', 'stop', 'abort', 'start over']) {
+      const mgr = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL, FOLLOW_UP_LOCATION]));
+      await mgr.processMessage('Snow at 456 Broadway');
+      const res = await mgr.processMessage(phrase);
+      assert.ok(res.toLowerCase().includes('cancelled'), res);
+      assert.equal(mgr.getState().currentComplaint, null);
+    }
+
+    const mgrLlm = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL, FOLLOW_UP_LOCATION, EXTRACT_CANCEL]));
+    await mgrLlm.processMessage('Snow at 456 Broadway');
+    const res = await mgrLlm.processMessage('actually drop this report');
+    assert.ok(res.toLowerCase().includes('cancelled'), res);
+    assert.equal(mgrLlm.getState().currentComplaint, null);
+  });
+
+  it('handles switch intent in continueGathering for partial, complete, and missing complaint types', async () => {
+    const mgrPartial = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL, FOLLOW_UP_LOCATION, EXTRACT_SWITCH_POTHOLE, FOLLOW_UP_POTHOLE_SURFACE]));
+    await mgrPartial.processMessage('Snow at 456 Broadway');
+    const followUp = await mgrPartial.processMessage('actually this is a pothole on 5th Ave and 42nd St');
+    assert.equal(followUp, FOLLOW_UP_POTHOLE_SURFACE);
+    assert.equal(mgrPartial.getState().currentComplaint?.type, 'pothole');
+    assert.deepEqual(mgrPartial.getState().gatheredFields, { location: '5th Ave and 42nd St' });
+
+    const mgrComplete = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL, FOLLOW_UP_LOCATION, EXTRACT_SWITCH_POTHOLE_COMPLETE]));
+    await mgrComplete.processMessage('Snow at 456 Broadway');
+    const confirm = await mgrComplete.processMessage('actually a roadway pothole at 5th Ave and 42nd St');
+    assert.equal(mgrComplete.getState().currentComplaint?.type, 'pothole');
+    assert.equal(mgrComplete.getState().awaitingConfirmation, true);
+    assert.ok(confirm.includes('Pothole Complaint'), confirm);
+
+    const mgrFallback = new ConversationManager(undefined, false, mockGenerate([
+      CLASSIFY_SNOW_ICE_PARTIAL, FOLLOW_UP_LOCATION, EXTRACT_SWITCH_MISSING_TYPE,
+      JSON.stringify({ complaintType: 'pothole', confidence: 0.95, extractedFields: { location: '5th Ave', surface: 'Bike lane' } }),
+    ]));
+    await mgrFallback.processMessage('Snow at 456 Broadway');
+    const reclassified = await mgrFallback.processMessage('wrong type, report a bike lane pothole on 5th Ave');
+    assert.equal(mgrFallback.getState().currentComplaint?.type, 'pothole');
+    assert.equal(mgrFallback.getState().awaitingConfirmation, true);
+    assert.ok(reclassified.includes('Bike lane'), reclassified);
   });
 
 });
