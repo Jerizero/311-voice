@@ -20,6 +20,8 @@ import {
   updateComplaint,
 } from '../../src/storage/complaints.js';
 import { PORTAL_URLS } from '../../src/submission/selectors.js';
+import { prepareHandoff } from '../../src/submission/assisted.js';
+import { formatUserError } from '../../src/utils/errors.js';
 import {
   mockGenerate,
   CLASSIFY_SNOW_ICE,
@@ -992,8 +994,11 @@ describe('ConversationManager', () => {
   it('rejects stalled Gemini requests on timeout, aborts the signal, and rolls back state', async () => {
     let aborted = false;
     const stalledGen = (_prompt: string, signal?: AbortSignal) =>
-      new Promise<string>(() => {
-        signal?.addEventListener('abort', () => { aborted = true; });
+      new Promise<string>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => {
+          aborted = true;
+          reject(signal.reason);
+        });
       });
 
     const mgr = new ConversationManager(undefined, false, stalledGen, { timeoutMs: 25 });
@@ -1034,7 +1039,6 @@ describe('ConversationManager', () => {
   });
 
   it('keeps submitComplaint idempotent across mid-flight failures before or after DB persistence', async () => {
-    const { prepareHandoff } = await import('../../src/submission/assisted.js');
     let handoffAttempts = 0;
     const mgr1 = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE]), {
       prepareHandoffFn: async (type, fields) => {
@@ -1068,7 +1072,6 @@ describe('ConversationManager', () => {
   });
 
   it('tags errors thrown from generate() as Gemini so formatUserError uses Gemini-specific guidance', async () => {
-    const { formatUserError } = await import('../../src/utils/errors.js');
     const mgr = new ConversationManager(undefined, false, async () => {
       throw Object.assign(new Error('Forbidden'), { status: 403 });
     });
