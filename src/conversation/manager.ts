@@ -276,7 +276,6 @@ export class ConversationManager {
         controller.abort(err);
         reject(err);
       }, this.timeoutMs);
-      timer.unref?.();
     });
 
     const generatePromise = Promise.resolve().then(() => this.generateFn(prompt, controller.signal));
