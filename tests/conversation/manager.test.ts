@@ -989,6 +989,90 @@ describe('ConversationManager', () => {
     }
   });
 
+  const geoFeature = (id: string, label: string, borough: string, lng: number, lat: number) => ({
+    type: 'Feature', geometry: { type: 'Point', coordinates: [lng, lat] },
+    properties: { id, gid: id, source_id: id, name: label, layer: 'address', borough, confidence: 0.9, label },
+  });
+  async function withGeoFetch(handler: (url: string) => Promise<Response> | Response, run: () => Promise<void>) {
+    const prevOffline = process.env.GEO_OFFLINE;
+    const originalFetch = globalThis.fetch;
+    delete process.env.GEO_OFFLINE;
+    globalThis.fetch = (async (input: string | URL | Request) =>
+      handler(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url)) as typeof fetch;
+    try { await run(); } finally {
+      globalThis.fetch = originalFetch;
+      if (prevOffline === undefined) delete process.env.GEO_OFFLINE; else process.env.GEO_OFFLINE = prevOffline;
+    }
+  }
+
+  it('geocodes before confirmation, supports multi-borough selection, and reuses selection on yes', async () => {
+    let fetchCalls = 0;
+    await withGeoFetch(() => {
+      fetchCalls++;
+      return new Response(JSON.stringify({ features: [
+        geoFeature('1', '123 Broadway, Manhattan, NY', 'Manhattan', -74.011, 40.709),
+        geoFeature('2', '123 Broadway, Brooklyn, NY', 'Brooklyn', -73.963, 40.71),
+      ] }), { status: 200 });
+    }, async () => {
+      const gen = mockGenerate([JSON.stringify({ complaintType: 'snow-ice', confidence: 0.95, extractedFields: { address: '123 Broadway', locationType: 'Sidewalk' } })]);
+      const mgr = new ConversationManager(undefined, false, gen);
+      const summary = await mgr.processMessage('Ice on sidewalk at 123 Broadway');
+      assert.equal(fetchCalls, 1);
+      assert.ok(summary.includes('Verified address: 123 Broadway, Manhattan, NY') && summary.includes('2. 123 Broadway, Brooklyn, NY'));
+      assert.ok((await mgr.processMessage('9')).includes('between 1 and 2') && mgr.getState().awaitingConfirmation);
+      const switched = await mgr.processMessage('2');
+      assert.ok(switched.includes('Verified address: 123 Broadway, Brooklyn, NY') && switched.includes('Borough: Brooklyn'));
+      await mgr.processMessage('yes');
+      assert.equal(fetchCalls, 1);
+      const saved = getComplaint(mgr.getState().pendingComplaintId!)!;
+      assert.equal(saved.borough, 'Brooklyn');
+      assert.equal(saved.latitude, 40.71);
+      assert.equal(saved.longitude, -73.963);
+    });
+  });
+
+  it('warns on network failure and still allows filing with yes without re-querying', async () => {
+    let fetchCalls = 0;
+    await withGeoFetch(() => { fetchCalls++; throw new DOMException('timed out', 'TimeoutError'); }, async () => {
+      const mgr = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE]));
+      const summary = await mgr.processMessage('Ice on sidewalk at 123 Main Street');
+      assert.equal(fetchCalls, 1);
+      assert.ok(summary.includes('Warning: Could not verify "123 Main Street"') && summary.includes('track'));
+      const handoff = await mgr.processMessage('yes');
+      assert.equal(fetchCalls, 1);
+      assert.ok(handoff.toLowerCase().includes('ready to file'));
+    });
+  });
+
+  it('invalidates cached geocode on location edit and does not hijack numbers during edits', async () => {
+    const queries: string[] = [];
+    await withGeoFetch((url) => {
+      queries.push(url);
+      const features = url.includes('789')
+        ? [geoFeature('3', '789 Oak Ave, Queens, NY', 'Queens', -73.95, 40.68)]
+        : [geoFeature('1', '123 Broadway, Manhattan, NY', 'Manhattan', -74.011, 40.709), geoFeature('2', '123 Broadway, Brooklyn, NY', 'Brooklyn', -73.963, 40.71)];
+      return new Response(JSON.stringify({ features }), { status: 200 });
+    }, async () => {
+      const gen = mockGenerate([
+        JSON.stringify({ complaintType: 'snow-ice', confidence: 0.95, extractedFields: { address: '123 Broadway', locationType: 'Sidewalk' } }),
+        JSON.stringify({ extendedArea: '2 blocks' }),
+        JSON.stringify({ address: '789 Oak Ave' }),
+      ]);
+      const mgr = new ConversationManager(undefined, false, gen);
+      await mgr.processMessage('Ice at 123 Broadway');
+      await mgr.processMessage('edit');
+      const afterNonLocEdit = await mgr.processMessage('2');
+      assert.equal(mgr.getState().gatheredFields.extendedArea, '2 blocks');
+      assert.equal(queries.length, 1);
+      assert.ok(afterNonLocEdit.includes('Verified address: 123 Broadway, Manhattan, NY'));
+      await mgr.processMessage('edit');
+      const afterLocEdit = await mgr.processMessage('789 Oak Ave');
+      assert.equal(queries.length, 2);
+      assert.ok(afterLocEdit.includes('Verified address: 789 Oak Ave, Queens, NY'));
+      assert.equal(mgr.getState().locationCandidates?.length, 1);
+    });
+  });
+
   it('parseDraftCommand handles edit commands and idle usage guidance without breaking natural language', () => {
     assert.deepEqual(parseDraftCommand('edit'), { type: 'edit' });
     assert.deepEqual(parseDraftCommand('EDIT #3'), { type: 'edit', id: 3 });
@@ -1037,7 +1121,7 @@ describe('ConversationManager', () => {
     const mgr = new ConversationManager(undefined, false, mockGenerate([]));
 
     const resumeList = await mgr.resumeDraft();
-    const editList = mgr.editDraft();
+    const editList = await mgr.editDraft();
     const firstDate = first.createdAt.toLocaleDateString();
     const secondDate = second.createdAt.toLocaleDateString();
 
@@ -1054,8 +1138,8 @@ describe('ConversationManager', () => {
     const gen = mockGenerate([JSON.stringify({ address: '789 Oak Ave' })]);
     const mgr = new ConversationManager(undefined, false, gen);
 
-    assert.ok(mgr.editDraft().toLowerCase().includes('no saved drafts'));
-    assert.ok(mgr.editDraft(999).toLowerCase().includes('not found'));
+    assert.ok((await mgr.editDraft()).toLowerCase().includes('no saved drafts'));
+    assert.ok((await mgr.editDraft(999)).toLowerCase().includes('not found'));
 
     const filed = createComplaint('pothole', { location: '100 Main St', surface: 'Street/roadway' });
     updateComplaint(filed.id!, {
@@ -1063,12 +1147,12 @@ describe('ConversationManager', () => {
       confirmationNumber: '311-11111111',
       submittedAt: new Date(),
     });
-    assert.ok(mgr.editDraft(filed.id!).toLowerCase().includes('already filed'));
+    assert.ok((await mgr.editDraft(filed.id!)).toLowerCase().includes('already filed'));
 
     const draft = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
 
     // Editing without ID opens the sole draft; cancelling does NOT delete it
-    const summary = mgr.editDraft();
+    const summary = await mgr.editDraft();
     assert.ok(summary.includes('123 Main Street'), `got: ${summary}`);
     assert.equal(mgr.getState().awaitingConfirmation, true);
     assert.equal(mgr.getState().currentComplaint?.id, draft.id);
@@ -1079,7 +1163,7 @@ describe('ConversationManager', () => {
     assert.equal(getComplaint(draft.id!)?.status, 'draft');
 
     // Editing by ID applies field changes and updates the same row on yes
-    mgr.editDraft(draft.id!);
+    await mgr.editDraft(draft.id!);
     await mgr.processMessage('edit');
     const updatedSummary = await mgr.processMessage('Change address to 789 Oak Ave');
     assert.ok(updatedSummary.includes('789 Oak Ave'), `got: ${updatedSummary}`);
