@@ -50,7 +50,7 @@ If the user is asking to check the live status or NYC updates on their filed com
 If the user is asking to list or view their saved/local complaint history, respond with:
 {
   "intent": "history",
-  "query": "<what they're asking about>"
+  "query": "<specific filter keyword like location, borough, complaint type, or SR number — or empty string \"\" for general history requests>"
 }
 
 If the user wants to cancel or abandon the current complaint:
@@ -154,18 +154,21 @@ export function buildExtractionPrompt(
   gatheredFields: Record<string, string | boolean | null>,
   history: ConversationMessage[] = []
 ): string {
-  const formatFieldLine = (f: Field, isRequired: boolean): string => {
-    const reqLabel = isRequired ? 'required' : 'optional';
-    if (f.type === 'select' && f.options) {
-      return `- ${f.name}: ${f.label} (${reqLabel}; valid values: ${f.options.join(', ')})`;
+  const allFields = [...template.requiredFields, ...template.optionalFields];
+  const fieldDescriptions = allFields.map(f => {
+    const hints: string[] = [];
+    if (!f.required) {
+      hints.push('optional');
     }
-    return `- ${f.name}: ${f.label} (${reqLabel})`;
-  };
-
-  const fieldDescriptions = [
-    ...template.requiredFields.map(f => formatFieldLine(f, true)),
-    ...template.optionalFields.map(f => formatFieldLine(f, false)),
-  ];
+    if (f.type === 'select' && f.options) {
+      hints.push(`valid values: ${f.options.join(', ')}`);
+    } else if (f.type === 'boolean') {
+      hints.push('boolean: true or false');
+    }
+    return hints.length > 0
+      ? `- ${f.name}: ${f.label} (${hints.join('; ')})`
+      : `- ${f.name}: ${f.label}`;
+  });
 
   const missingRequired = template.requiredFields
     .filter(f => !hasFieldValue(gatheredFields[f.name]))
@@ -203,7 +206,9 @@ If the user says this is actually a different complaint type (available types: $
 
 Otherwise, extract any new or updated field values from the message.
 For select fields, match to the closest valid option.
-Respond with a JSON object of field names to values. Only include fields that were mentioned or can be inferred.
+For boolean fields, return JSON true or false (not a string).
+If the user asks to remove or clear an optional field, set that field to null. Never set required fields to null.
+Respond with a JSON object of field names to values. Only include fields that were mentioned, cleared, or can be inferred.
 If any required fields will still be missing after applying the values from this message, also include an optional top-level "followUpQuestion" string with a brief, friendly question asking for the next missing required field(s) (mentioning valid options for select fields when helpful). Omit "followUpQuestion" if all required fields will be present.
 
 IMPORTANT: Use exact field names from the list above.

@@ -30,6 +30,35 @@ function parseServiceRequestNumber(text: string): string | null {
   return match ? match[1] : null;
 }
 
+const HISTORY_QUERY_STOP_WORDS = new Set(
+  (
+    'show me my list find get see view check what what\'s where where\'s which who when how many ' +
+    'are is was were been the a an in on at for of about from to with up out ' +
+    'i i\'ve ive i\'d i\'m you it it\'s them ones have haven\'t has had did do does can could would will ' +
+    'please thanks thank tell give pull look all everything anything something any some ' +
+    'recent past previous earlier before last latest current old older already so far yet still ' +
+    'here there this that that\'s these those complaint complaints report reports reported history ' +
+    'status issue issues file filed logged made started sent'
+  ).split(' ')
+);
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesTerm(searchable: string, term: string): boolean {
+  const escaped = escapeRegExp(term);
+  return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'i').test(searchable);
+}
+
+function extractHistoryQueryTerms(query: string): string[] {
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .map((token) => token.replace(/^[.,?!:;"'()]+|[.,?!:;"'()]+$/g, ''))
+    .filter((token) => token.length > 0 && !HISTORY_QUERY_STOP_WORDS.has(token));
+}
+
 /** Parse a positive complaint ID from bare ("3") or hash-prefixed ("#3") CLI input. */
 export function parseComplaintId(token: string): number | null {
   const match = token.trim().match(/^#?(\d+)$/);
@@ -455,7 +484,7 @@ export class ConversationManager {
       browserOpened = await openInBrowser(packet.portalUrl);
     }
 
-    const message = formatHandoff(packet, browserOpened);
+    const message = formatHandoff(packet, browserOpened, { includeUrl: true });
 
     // Await the SR number instead of pretending the complaint was filed.
     this.state.awaitingConfirmation = false;
@@ -504,23 +533,41 @@ export class ConversationManager {
     return message;
   }
 
-  private handleHistoryQuery(_query: string): string {
-    return this.showHistory();
+  private handleHistoryQuery(query?: string): string {
+    const trimmed = query?.trim() ?? '';
+    return this.showHistory(trimmed || undefined);
   }
 
-  /** Format the recent-complaints list with honest, per-status labels. */
-  showHistory(): string {
-    const complaints = listComplaints({ limit: 15 });
+  /** Format the recent-complaints list with honest, per-status labels and locations. */
+  showHistory(query?: string): string {
+    const trimmedQuery = query?.trim() ?? '';
+    const queryTerms = trimmedQuery ? extractHistoryQueryTerms(trimmedQuery) : [];
+    const isFiltered = queryTerms.length > 0;
+
+    const allComplaints = isFiltered ? listComplaints() : listComplaints({ limit: 15 });
+    const complaints = isFiltered
+      ? allComplaints.filter((c) => this.matchesHistoryQuery(c, trimmedQuery, queryTerms)).slice(0, 15)
+      : allComplaints;
 
     if (complaints.length === 0) {
+      if (isFiltered) {
+        return `No complaints matching "${trimmedQuery}". Type "history" to view all complaints.`;
+      }
       return "You haven't started any complaints yet.";
     }
 
-    const lines = ['Your recent complaints:\n'];
+    const header = isFiltered
+      ? `Complaints matching "${trimmedQuery}":\n`
+      : 'Your recent complaints:\n';
+    const lines = [header];
     for (const c of complaints) {
       const template = getTemplate(c.type);
       const date = c.createdAt.toLocaleDateString();
       lines.push(`#${c.id} - ${template.displayName} - ${this.statusLabel(c)} (${date})`);
+      const location = extractLocationValue(c.fields, template) ?? (c.borough?.trim() || null);
+      if (location) {
+        lines.push(`   Location: ${location}`);
+      }
       if (c.confirmationNumber) {
         lines.push(`   SR: ${c.confirmationNumber}`);
       }
@@ -530,6 +577,35 @@ export class ConversationManager {
       lines.push('Draft actions: "resume <id>" to reopen · "log <id> <SR>" to record SR · "delete <id>" to remove');
     }
     return lines.join('\n');
+  }
+
+  private matchesHistoryQuery(c: ComplaintData, rawQuery: string, terms: string[]): boolean {
+    const template = getTemplate(c.type);
+    const location = extractLocationValue(c.fields, template);
+    const fieldValues = Object.values(c.fields)
+      .filter((v): v is string | boolean => v !== null && v !== undefined && String(v).trim() !== '')
+      .map((v) => String(v));
+
+    const searchable = [
+      c.type,
+      c.type.replace(/-/g, ' '),
+      template.displayName,
+      location ?? '',
+      c.borough ?? '',
+      c.status,
+      this.statusLabel(c),
+      c.nycStatus ?? '',
+      c.confirmationNumber ?? '',
+      ...fieldValues,
+    ]
+      .join(' ')
+      .toLowerCase();
+
+    const normalizedRaw = rawQuery.toLowerCase();
+    if (matchesTerm(searchable, normalizedRaw)) {
+      return true;
+    }
+    return terms.every((term) => matchesTerm(searchable, term));
   }
 
   /** Reopen a saved draft, display its handoff packet, and enter the SR-number prompt. */
