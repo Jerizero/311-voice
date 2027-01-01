@@ -37,7 +37,12 @@ Analyze the user's message and respond with a JSON object:
 
 IMPORTANT: Use the exact field names listed above (e.g., "address" not "location", "locationType" not "type").
 
-If the user is asking about complaint history or status, respond with:
+If the user is asking to check the live status or NYC updates on their filed complaint(s), respond with:
+{
+  "intent": "track"
+}
+
+If the user is asking to list or view their saved/local complaint history, respond with:
 {
   "intent": "history",
   "query": "<what they're asking about>"
@@ -114,6 +119,8 @@ export function buildExtractionPrompt(
     return `- ${f.name}: ${f.label}`;
   });
 
+  const availableTypes = getAllTemplates().map(t => t.type).join(', ');
+
   return `Extract information from this user message for a ${template.displayName} complaint.
 
 Available fields:
@@ -124,7 +131,13 @@ ${JSON.stringify(gatheredFields, null, 2)}
 
 User message: "${userMessage}"
 
-Extract any new or updated field values from the message.
+If the user wants to cancel, abandon, or start over on this complaint, respond with:
+{"intent": "cancel"}
+
+If the user says this is actually a different complaint type (available types: ${availableTypes}), respond with:
+{"intent": "switch", "complaintType": "<type>", "extractedFields": {"<field>": "<value>"}}
+
+Otherwise, extract any new or updated field values from the message.
 For select fields, match to the closest valid option.
 Respond with a JSON object of field names to values. Only include fields that were mentioned or can be inferred.
 

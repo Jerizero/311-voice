@@ -127,11 +127,11 @@ describe('runRepl', () => {
     });
     h.input.end('track\nhistory\nunlink 1\nresume 1\ncancel\ntrack\nresume 1\nerr\nother\n');
     await h.run();
-    assert.equal(count(h.out, 'Finish this complaint first, or type cancel. (Pothole)'), 4);
+    assert.equal(count(h.out, 'Finish this complaint first, or type cancel. (Pothole)'), 3);
+    assert.match(h.out, /history-list/);
     assert.match(h.out, /Dropped\. What would you like to report\?/);
     assert.match(h.err, /❌ Error: track-boom/);
-    assert.match(h.err, /❌ Error: unknown/);
     assert.match(h.err, /❌ Error: msg-boom/);
-    assert.match(h.err, /❌ An unexpected error occurred/);
+    assert.equal(count(h.err, '❌ An unexpected error occurred'), 2);
   });
 });
