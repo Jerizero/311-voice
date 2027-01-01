@@ -81,7 +81,7 @@ export async function routeCliCommand(
   if (draftCmd && !isEditForCurrent) {
     if (draftCmd.type === 'usage') return { handled: true, output: draftCmd.message };
     if (draftCmd.type === 'resume') return { handled: true, output: await manager.resumeDraft(draftCmd.id) };
-    if (draftCmd.type === 'edit') return { handled: true, output: manager.editDraft(draftCmd.id) };
+    if (draftCmd.type === 'edit') return { handled: true, output: await manager.editDraft(draftCmd.id) };
     if (draftCmd.type === 'log') return { handled: true, output: manager.logDraftSubmission(draftCmd.id, draftCmd.srInput) };
     if (draftCmd.type === 'delete') return { handled: true, output: manager.deleteDraft(draftCmd.id) };
   }

@@ -1,12 +1,10 @@
 #!/usr/bin/env node
 
-import { createInterface } from 'node:readline';
 import { Command } from 'commander';
 import { ConversationManager } from './conversation/manager.js';
-import { routeCliCommand } from './conversation/commands.js';
 import { getAllTemplates } from './complaints/templates/index.js';
-import { promptLabel } from './conversation/prompt-label.js';
-import { withProgress, progressLabelForMessage } from './utils/progress.js';
+import { runRepl } from './cli/repl.js';
+import { closeDb } from './storage/db.js';
 import { loadEnv } from './utils/env.js';
 
 const program = new Command();
@@ -94,61 +92,20 @@ async function main() {
 
   const manager = new ConversationManager(undefined, options.browser);
 
-  const rl = createInterface({
+  await runRepl({
+    manager,
     input: process.stdin,
     output: process.stdout,
+    errorOutput: process.stderr,
+    helpText: HELP,
+    onClose: closeDb,
   });
 
-  const prompt = () => {
-    rl.question('\n' + promptLabel(manager.getState()), async (input) => {
-      const trimmed = input.trim();
-
-      if (!trimmed) {
-        prompt();
-        return;
-      }
-
-      try {
-        const result = await routeCliCommand(trimmed, manager, HELP);
-        if (result.handled) {
-          if (result.output) {
-            if (result.exit) {
-              console.log(`\n${result.output}\n`);
-            } else if (result.output === HELP) {
-              console.log(HELP);
-            } else {
-              console.log('\n' + result.output);
-            }
-          }
-          if (result.exit) {
-            rl.close();
-            process.exit(0);
-          }
-          prompt();
-          return;
-        }
-
-        const progressLabel = progressLabelForMessage(manager.getState(), trimmed);
-        const response = progressLabel
-          ? await withProgress(progressLabel, () => manager.processMessage(trimmed))
-          : await manager.processMessage(trimmed);
-        console.log('\n' + response);
-      } catch (error) {
-        if (error instanceof Error) {
-          console.error('\n❌ Error:', error.message);
-        } else {
-          console.error('\n❌ An unexpected error occurred');
-        }
-      }
-
-      prompt();
-    });
-  };
-
-  prompt();
+  process.exit(0);
 }
 
 main().catch((error) => {
+  closeDb();
   console.error('\n❌', error instanceof Error ? error.message : 'unexpected error');
   process.exit(1);
 });

@@ -141,4 +141,18 @@ describe('progressLabelForMessage', () => {
     assert.equal(progressLabelForMessage(baseState, 'never mind'), null);
     assert.equal(progressLabelForMessage(baseState, '  CANCEL  '), null);
   });
+
+  it('returns null for numeric location candidate selection while awaiting confirmation', () => {
+    const withCandidates: ConversationState = {
+      ...baseState,
+      awaitingConfirmation: true,
+      locationCandidates: [
+        { originalInput: '100 Main St', formattedAddress: '100 Main St, Queens, NY', isStandardAddress: true, locationType: 'street_address' },
+        { originalInput: '100 Main St', formattedAddress: '100 Main St, Staten Island, NY', isStandardAddress: true, locationType: 'street_address' },
+      ],
+    };
+    assert.equal(progressLabelForMessage(withCandidates, '1'), null);
+    assert.equal(progressLabelForMessage(withCandidates, ' 2 '), null);
+    assert.equal(progressLabelForMessage(withCandidates, 'yes'), 'Preparing handoff...');
+  });
 });

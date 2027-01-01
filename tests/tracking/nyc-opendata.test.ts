@@ -210,6 +210,30 @@ describe('findCandidates', () => {
     assert.ok(!w2.includes('complaint_type in'), `expected no complaint_type when omitted, got: ${w2}`);
   });
 
+  it('pushes validated numeric excludeUniqueKeys into $where and filters client-side before slicing to limit', async () => {
+    const { calls } = stubFetch([
+      row({ unique_key: '101', latitude: '40.75801', longitude: '-73.9855' }),
+      row({ unique_key: '102', latitude: '40.75805', longitude: '-73.9855' }),
+      row({ unique_key: '103', latitude: '40.75810', longitude: '-73.9855' }),
+      row({ unique_key: '104', latitude: '40.75820', longitude: '-73.9855' }),
+    ]);
+
+    const results = await findCandidates({
+      latitude: 40.758,
+      longitude: -73.9855,
+      filedAfter,
+      excludeUniqueKeys: ['101', ' 103 ', "105' or '1'='1"],
+      limit: 2,
+    });
+
+    assert.equal(calls.length, 1);
+    const where = calls[0].searchParams.get('$where') ?? '';
+    assert.ok(where.includes("unique_key not in ('101', '103')"), `expected SoQL exclusion, got: ${where}`);
+    assert.ok(!where.includes("105"), `expected non-numeric key omitted from $where, got: ${where}`);
+    assert.equal(calls[0].searchParams.get('$limit'), '1000');
+    assert.deepEqual(results.map((r) => r.uniqueKey), ['102', '104']);
+  });
+
   it('all 10 complaint templates declare non-empty openDataComplaintTypes arrays', () => {
     const templates = getAllTemplates();
     assert.equal(templates.length, 10);

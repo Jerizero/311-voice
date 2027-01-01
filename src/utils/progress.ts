@@ -66,6 +66,9 @@ export function progressLabelForMessage(state: ConversationState, input: string)
   const lower = input.trim().toLowerCase();
 
   if (state.awaitingConfirmation) {
+    if ((state.locationCandidates?.length ?? 0) > 1 && /^\d+$/.test(lower)) {
+      return null;
+    }
     if (lower === 'submit' || lower === 'yes' || lower === 'confirm') {
       return 'Preparing handoff...';
     }
