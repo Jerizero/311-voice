@@ -99,10 +99,12 @@ async function main() {
     helpText: HELP,
     onClose: closeDb,
   });
+
+  process.exit(0);
 }
 
 main().catch((error) => {
   closeDb();
   console.error('\n❌', error instanceof Error ? error.message : 'unexpected error');
-  process.exitCode = 1;
+  process.exit(1);
 });

@@ -134,4 +134,29 @@ describe('runRepl', () => {
     assert.match(h.err, /❌ Error: msg-boom/);
     assert.equal(count(h.err, '❌ An unexpected error occurred'), 2);
   });
+
+  it('emits custom exit output before shutdown and falls back to Goodbye! when exit output is omitted', async () => {
+    const stubManager: ReplManager = {
+      getState: () => idleState, reset: () => {}, unlinkComplaint: () => '', trackComplaints: async () => '',
+      showHistory: () => '', resumeDraft: async () => '', logDraftSubmission: () => '', deleteDraft: () => '',
+      processMessage: async () => '',
+    };
+    const runWithRoute = async (routeCommand: NonNullable<Parameters<typeof runRepl>[0]['routeCommand']>) => {
+      const input = new PassThrough(), output = new PassThrough();
+      let out = '', closes = 0;
+      output.on('data', (c) => { out += c.toString(); });
+      input.end('bye\nhistory\n');
+      await runRepl({ manager: stubManager, input, output, helpText: 'HELP_DOC', onClose: () => { closes += 1; }, routeCommand });
+      return { out, closes };
+    };
+
+    const custom = await runWithRoute(async () => ({ handled: true, exit: true, output: 'Saved draft summary.' }));
+    assert.match(custom.out, /\nSaved draft summary\.\n/);
+    assert.equal(count(custom.out, 'Goodbye!'), 0);
+    assert.equal(custom.closes, 1);
+
+    const empty = await runWithRoute(async () => ({ handled: true, exit: true }));
+    assert.equal(count(empty.out, 'Goodbye!'), 1);
+    assert.equal(empty.closes, 1);
+  });
 });

@@ -15,6 +15,7 @@ export interface RunReplOptions {
   errorOutput?: NodeJS.WritableStream;
   helpText?: string;
   onClose?: () => void;
+  routeCommand?: typeof routeCliCommand;
 }
 
 export async function runRepl({
@@ -24,6 +25,7 @@ export async function runRepl({
   errorOutput = output,
   helpText = '',
   onClose,
+  routeCommand = routeCliCommand,
 }: RunReplOptions): Promise<void> {
   const rl = createInterface({ input, output });
   let rlClosed = false;
@@ -36,13 +38,19 @@ export async function runRepl({
     rlClosed = true;
   });
 
-  const shutdown = () => {
+  const handleSignal = () => {
+    shutdown();
+  };
+
+  const shutdown = (emitGoodbye = true) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    process.off('SIGINT', shutdown);
-    process.off('SIGTERM', shutdown);
-    rl.off('SIGINT', shutdown);
-    output.write('\nGoodbye!\n');
+    process.off('SIGINT', handleSignal);
+    process.off('SIGTERM', handleSignal);
+    rl.off('SIGINT', handleSignal);
+    if (emitGoodbye) {
+      output.write('\nGoodbye!\n');
+    }
     if (!rlClosed) rl.close();
     onClose?.();
   };
@@ -53,9 +61,9 @@ export async function runRepl({
     rl.prompt();
   };
 
-  rl.on('SIGINT', shutdown);
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  rl.on('SIGINT', handleSignal);
+  process.on('SIGINT', handleSignal);
+  process.on('SIGTERM', handleSignal);
 
   // Subscribe before prompting so pre-buffered piped lines are queued instead of dropped.
   const lines = rl[Symbol.asyncIterator]();
@@ -71,16 +79,16 @@ export async function runRepl({
       }
 
       try {
-        const result = await routeCliCommand(trimmed, manager as ConversationManager, helpText);
+        const result = await routeCommand(trimmed, manager as ConversationManager, helpText);
         if (shuttingDown) break;
 
         if (result.handled) {
-          if (result.exit) {
-            shutdown();
-            break;
-          }
           if (result.output) {
             writeOut(result.output === helpText ? helpText : '\n' + result.output);
+          }
+          if (result.exit) {
+            shutdown(!result.output);
+            break;
           }
           showPrompt();
           continue;
