@@ -1,10 +1,12 @@
 import { afterEach, describe, it } from 'node:test';
+import { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import {
   validatePortalUrl,
   getBrowserOpenCommand,
+  sanitizeChildEnv,
   openInBrowser,
   formatHandoff,
   extractLocationValue,
@@ -117,6 +119,38 @@ describe('getBrowserOpenCommand', () => {
 });
 
 describe('openInBrowser', () => {
+  const strippedEnvKeys = new Set([
+    'LD_PRELOAD',
+    'LD_LIBRARY_PATH',
+    'DYLD_INSERT_LIBRARIES',
+    'DYLD_LIBRARY_PATH',
+    'BROWSER',
+    'NODE_OPTIONS',
+    'NODE_TLS_REJECT_UNAUTHORIZED',
+  ]);
+  const savedStrippedEnv = new Map<string, string | undefined>();
+
+  beforeEach(() => {
+    savedStrippedEnv.clear();
+    for (const key of Object.keys(process.env)) {
+      if (strippedEnvKeys.has(key.toUpperCase())) {
+        savedStrippedEnv.set(key, process.env[key]);
+        delete process.env[key];
+      }
+    }
+  });
+
+  afterEach(() => {
+    for (const [key, value] of savedStrippedEnv.entries()) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+    savedStrippedEnv.clear();
+  });
+
   it('returns false without spawning for invalid URLs', async () => {
     let called = false;
     const opened = await openInBrowser('https://evil.example.com/', {
@@ -193,6 +227,78 @@ describe('openInBrowser', () => {
 
     assert.equal(opened, false);
   });
+
+  it('strips dangerous loader, runtime, and browser override env vars before spawning', async () => {
+    const dangerousKeys = [
+      'LD_PRELOAD',
+      'LD_LIBRARY_PATH',
+      'DYLD_INSERT_LIBRARIES',
+      'DYLD_LIBRARY_PATH',
+      'BROWSER',
+      'NODE_OPTIONS',
+      'NODE_TLS_REJECT_UNAUTHORIZED',
+    ] as const;
+
+    const saved = new Map<string, string | undefined>();
+    for (const key of dangerousKeys) {
+      saved.set(key, process.env[key]);
+      process.env[key] = `injected_${key}`;
+    }
+
+    try {
+      const child = new FakeChildProcess();
+      let capturedEnv: NodeJS.ProcessEnv | undefined;
+
+      const opened = await openInBrowser('https://portal.311.nyc.gov', {
+        platform: 'linux',
+        spawnFn: (_cmd, _args, options) => {
+          capturedEnv = options.env;
+          queueMicrotask(() => child.emit('spawn'));
+          return child;
+        },
+      });
+
+      assert.equal(opened, true);
+      assert.ok(capturedEnv, 'expected explicit env object passed to spawnFn');
+      for (const key of dangerousKeys) {
+        assert.equal(capturedEnv[key], undefined, `expected ${key} to be stripped`);
+      }
+      if (process.env.PATH !== undefined) {
+        assert.equal(capturedEnv.PATH, process.env.PATH);
+      }
+    } finally {
+      for (const key of dangerousKeys) {
+        const prev = saved.get(key);
+        if (prev === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = prev;
+        }
+      }
+    }
+  });
+});
+
+describe('sanitizeChildEnv', () => {
+  it('removes dangerous keys case-insensitively while preserving safe variables', () => {
+    const cleaned = sanitizeChildEnv({
+      PATH: '/usr/bin',
+      HOME: '/home/user',
+      LD_PRELOAD: '/tmp/evil.so',
+      LD_LIBRARY_PATH: '/tmp/lib',
+      DYLD_INSERT_LIBRARIES: '/tmp/evil.dylib',
+      DYLD_LIBRARY_PATH: '/tmp/dylib',
+      BROWSER: '/tmp/evil-browser',
+      NODE_OPTIONS: '--require /tmp/evil.js',
+      NODE_TLS_REJECT_UNAUTHORIZED: '0',
+      browser: '/tmp/lowercase-browser',
+    });
+
+    assert.deepEqual(cleaned, {
+      PATH: '/usr/bin',
+      HOME: '/home/user',
+    });
+  });
 });
 
 describe('formatHandoff', () => {
@@ -216,6 +322,104 @@ describe('formatHandoff', () => {
     const output = formatHandoff(packet, true);
     assert.ok(output.includes('1. I opened the NYC 311 form in your browser.'));
     assert.ok(!output.includes(packet.portalUrl));
+  });
+
+  it('includes portal URL when browserOpened is true and includeUrl is true', () => {
+    const output = formatHandoff(packet, true, { includeUrl: true });
+    assert.ok(output.includes('1. I opened the NYC 311 form in your browser.'));
+    assert.ok(output.includes(packet.portalUrl));
+  });
+
+  it('uses search-page guidance for all search-mapped complaint types', () => {
+    const searchTypes = [
+      { type: 'noise-residential', displayName: 'Noise - Residential' },
+      { type: 'rodent', displayName: 'Rodent Sighting' },
+      { type: 'pothole', displayName: 'Pothole / Street Condition' },
+      { type: 'graffiti', displayName: 'Graffiti' },
+    ] as const;
+
+    for (const { type, displayName } of searchTypes) {
+      const searchPacket: HandoffPacket = {
+        ...packet,
+        type,
+        displayName,
+        portalUrl: PORTAL_URLS[type],
+      };
+
+      const openedOutput = formatHandoff(searchPacket, true);
+      assert.ok(
+        openedOutput.includes('NYC 311 search page'),
+        `expected search page copy for ${type} when browserOpened=true`
+      );
+      assert.ok(
+        openedOutput.includes(`select the matching ${displayName} report form`),
+        `expected select-form guidance for ${type} when browserOpened=true`
+      );
+      assert.ok(!openedOutput.includes('I opened the NYC 311 form'));
+      assert.ok(!openedOutput.includes(searchPacket.portalUrl));
+
+      const openedWithUrl = formatHandoff(searchPacket, true, { includeUrl: true });
+      assert.ok(openedWithUrl.includes(searchPacket.portalUrl));
+
+      const fallbackOutput = formatHandoff(searchPacket, false);
+      assert.ok(
+        fallbackOutput.includes('NYC 311 search page'),
+        `expected search page copy for ${type} when browserOpened=false`
+      );
+      assert.ok(fallbackOutput.includes(searchPacket.portalUrl));
+    }
+  });
+
+  it('renders non-empty collected fields above the description without duplicating location and omits header when empty', () => {
+    const emptyOutput = formatHandoff(packet, false);
+    assert.ok(!emptyOutput.includes('Details to enter:'));
+
+    const withFields: HandoffPacket = {
+      ...packet,
+      type: 'noise-residential',
+      displayName: 'Noise - Residential',
+      portalUrl: PORTAL_URLS['noise-residential'],
+      fields: [
+        { label: 'Address', value: '123 Main Street' },
+        { label: 'Noise Type', value: 'Loud Music/Party' },
+        { label: 'Additional Details', value: 'Bass vibrating walls' },
+      ],
+    };
+
+    const output = formatHandoff(withFields, false);
+    assert.ok(output.includes('Details to enter:'));
+    assert.ok(!output.includes('- Address: 123 Main Street'), 'location already shown in step 2 should not repeat');
+    assert.ok(output.includes('Noise Type: Loud Music/Party'));
+    assert.ok(output.includes('Additional Details: Bass vibrating walls'));
+    assert.ok(
+      output.indexOf('Details to enter:') < output.indexOf('3. Paste this into the description box:'),
+      'expected collected fields above copy-paste description'
+    );
+  });
+
+  it('does not treat /searchable-article as a search page URL', () => {
+    const output = formatHandoff(
+      { ...packet, portalUrl: 'https://portal.311.nyc.gov/searchable-article/?id=1' },
+      true
+    );
+    assert.ok(output.includes('1. I opened the NYC 311 form in your browser.'));
+    assert.ok(!output.includes('NYC 311 search page'));
+  });
+
+  it('formats boolean handoff field values as Yes/No instead of true/false', () => {
+    const output = formatHandoff(
+      {
+        ...packet,
+        fields: [
+          { label: 'Have you contacted your landlord?', value: false as unknown as string },
+          { label: 'Recurring issue', value: true as unknown as string },
+        ],
+      },
+      false
+    );
+    assert.ok(output.includes('- Have you contacted your landlord?: No'), `got: ${output}`);
+    assert.ok(output.includes('- Recurring issue: Yes'), `got: ${output}`);
+    assert.ok(!output.includes(': false') && !output.includes(': true'));
   });
 });
 
