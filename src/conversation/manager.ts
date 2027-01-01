@@ -1,5 +1,7 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import type {
+  ComplaintData,
+  ComplaintTemplate,
   ComplaintType,
   ConversationState,
 } from '../complaints/types.js';
@@ -9,6 +11,7 @@ import {
   buildFollowUpPrompt,
   buildExtractionPrompt,
   buildConfirmationSummary,
+  type ConfirmationLocationInfo,
 } from './prompts.js';
 import {
   createComplaint,
@@ -18,16 +21,42 @@ import {
   deleteComplaint,
 } from '../storage/complaints.js';
 import { prepareHandoff, openInBrowser, formatHandoff, extractLocationValue } from '../submission/assisted.js';
+import { isNonTraditionalAddress } from '../submission/portal-helpers.js';
 import { findCandidates, getStatusByUniqueKey, type TrackedSR } from '../tracking/nyc-opendata.js';
-import { extractCrossStreets } from '../geo/nyc-geocoder.js';
-import type { ComplaintData } from '../complaints/types.js';
+import { extractCrossStreets, geocodeNYCLocation, hasVerifiedCoordinates, NON_TRADITIONAL_LOCATION_TYPES, type GeocoderResult, type NYCLocation } from '../geo/nyc-geocoder.js';
 import { logger } from '../utils/logger.js';
 import { tagErrorService } from '../utils/errors.js';
+
+const MAX_LOCATION_CANDIDATES = 5;
+
+/** Deduplicate verified coordinate candidates (top match + up to 4 alternatives). */
+function collectVerifiedCandidates(result: GeocoderResult): NYCLocation[] {
+  if (!result.success || result.isFallback || !result.location) return [];
+  const seen = new Set<string>();
+  const unique: NYCLocation[] = [];
+  for (const loc of [result.location, ...(result.alternatives ?? [])]) {
+    if (!hasVerifiedCoordinates(loc)) continue;
+    const key = `${(loc.formattedAddress ?? loc.originalInput).trim().toLowerCase()}|${(loc.borough ?? '').toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(loc);
+    if (unique.length >= MAX_LOCATION_CANDIDATES) break;
+  }
+  return unique;
+}
 
 /** Parse an NYC 311 SR reference (311-XXXXXXXX) or a bare digit run. */
 function parseServiceRequestNumber(text: string): string | null {
   const match = text.match(/\b(311-\d{5,}|\d{7,})\b/i);
   return match ? match[1] : null;
+}
+
+/** Extract a short YYYY-MM-DD date from a Socrata floating timestamp. */
+function formatShortDate(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : trimmed;
 }
 
 const HISTORY_QUERY_STOP_WORDS = new Set(
@@ -249,6 +278,10 @@ export class ConversationManager {
       awaitingConfirmation: false,
       awaitingSubmissionNumber: false,
       pendingComplaintId: null,
+      pendingGeocodeLocation: null,
+      pendingGeocode: null,
+      selectedLocation: null,
+      locationCandidates: [],
     };
   }
 
@@ -260,6 +293,10 @@ export class ConversationManager {
       awaitingConfirmation: this.state.awaitingConfirmation,
       awaitingSubmissionNumber: this.state.awaitingSubmissionNumber,
       pendingComplaintId: this.state.pendingComplaintId,
+      pendingGeocodeLocation: this.state.pendingGeocodeLocation ?? null,
+      pendingGeocode: this.state.pendingGeocode ? { ...this.state.pendingGeocode } : null,
+      selectedLocation: this.state.selectedLocation ? { ...this.state.selectedLocation } : null,
+      locationCandidates: (this.state.locationCandidates ?? []).map((c) => ({ ...c })),
     };
   }
 
@@ -365,6 +402,7 @@ export class ConversationManager {
     ) {
       this.state.currentComplaint = { type: parsed.complaintType };
       this.state.gatheredFields = sanitizeExtractedFields(parsed.extractedFields);
+      this.clearGeocodeState();
 
       if (this.hasAllRequiredFields()) {
         return this.showConfirmation();
@@ -401,6 +439,7 @@ export class ConversationManager {
     const extractPrompt = buildExtractionPrompt(template, userMessage, this.state.gatheredFields);
     const responseText = await this.generate(extractPrompt);
 
+    const prevLocation = extractLocationValue(this.state.gatheredFields, template);
     const extracted = parseJsonResponse<Record<string, unknown>>(responseText);
     if (extracted && typeof extracted === 'object' && !Array.isArray(extracted)) {
       if (extracted.intent === 'cancel') {
@@ -440,9 +479,12 @@ export class ConversationManager {
       }
     }
 
+    const nextLocation = extractLocationValue(this.state.gatheredFields, template);
+    if (nextLocation !== prevLocation) this.clearGeocodeState();
+
     if (isEditTurn && !changed) {
       const fieldLabels = templateFields.map((f) => f.label).join(', ');
-      const summary = buildConfirmationSummary(template, this.state.gatheredFields);
+      const summary = buildConfirmationSummary(template, this.state.gatheredFields, this.getConfirmationLocationInfo(template));
       const noChangeMessage =
         `No details were changed. You can update: ${fieldLabels}.\n${summary}`;
       this.state.awaitingConfirmation = true;
@@ -518,16 +560,70 @@ export class ConversationManager {
     return response.trim() || 'Could you provide more details?';
   }
 
-  private showConfirmation(): string {
+  private clearGeocodeState(): void {
+    this.state.pendingGeocodeLocation = null;
+    this.state.pendingGeocode = null;
+    this.state.selectedLocation = null;
+    this.state.locationCandidates = [];
+  }
+
+  private getConfirmationLocationInfo(template: ComplaintTemplate): ConfirmationLocationInfo | null {
+    const locationInput = extractLocationValue(this.state.gatheredFields, template);
+    if (!locationInput || !this.state.pendingGeocode || this.state.pendingGeocodeLocation !== locationInput) return null;
+    const selectedLocation = this.state.selectedLocation ?? null;
+    const needsManualPin = isNonTraditionalAddress(locationInput)
+      || Boolean(selectedLocation && NON_TRADITIONAL_LOCATION_TYPES.has(selectedLocation.locationType));
+    return {
+      locationInput, geocodeResult: this.state.pendingGeocode,
+      selectedLocation, candidates: this.state.locationCandidates ?? [], needsManualPin,
+    };
+  }
+
+  private renderConfirmation(): string {
     const template = getTemplate(this.state.currentComplaint!.type as ComplaintType);
-    const summary = buildConfirmationSummary(template, this.state.gatheredFields);
+    const summary = buildConfirmationSummary(template, this.state.gatheredFields, this.getConfirmationLocationInfo(template));
     this.state.awaitingConfirmation = true;
     this.state.messages.push({ role: 'assistant', content: summary });
     return summary;
   }
 
+  private async showConfirmation(): Promise<string> {
+    const template = getTemplate(this.state.currentComplaint!.type as ComplaintType);
+    const locationInput = extractLocationValue(this.state.gatheredFields, template);
+    if (!locationInput) {
+      this.clearGeocodeState();
+    } else if (this.state.pendingGeocodeLocation !== locationInput || !this.state.pendingGeocode) {
+      let geo: GeocoderResult;
+      try {
+        geo = await geocodeNYCLocation(locationInput);
+      } catch (error) {
+        logger.debug('  → Pre-confirmation geocoding failed:', error);
+        geo = { success: false, error: error instanceof Error ? error.message : 'Geocoding failed' };
+      }
+      const candidates = collectVerifiedCandidates(geo);
+      this.state.pendingGeocodeLocation = locationInput;
+      this.state.pendingGeocode = geo;
+      this.state.locationCandidates = candidates;
+      this.state.selectedLocation = candidates[0] ?? (geo.success && geo.location ? geo.location : null);
+    }
+    return this.renderConfirmation();
+  }
+
   private async handleConfirmationResponse(userMessage: string): Promise<string> {
-    const lower = userMessage.toLowerCase().trim();
+    const trimmed = userMessage.trim();
+    const lower = trimmed.toLowerCase();
+
+    const candidates = this.state.locationCandidates ?? [];
+    if (candidates.length > 1 && /^\d+$/.test(trimmed)) {
+      const index = Number(trimmed) - 1;
+      if (index >= 0 && index < candidates.length) {
+        this.state.selectedLocation = candidates[index];
+        return this.renderConfirmation();
+      }
+      const rangeMsg = `Please enter a number between 1 and ${candidates.length}, or type "yes", "edit", or "cancel".`;
+      this.state.messages.push({ role: 'assistant', content: rangeMsg });
+      return rangeMsg;
+    }
 
     if (lower === 'submit' || lower === 'yes' || lower === 'confirm') {
       return this.submitComplaint();
@@ -557,9 +653,22 @@ export class ConversationManager {
    */
   private async submitComplaint(): Promise<string> {
     const type = this.state.currentComplaint!.type as ComplaintType;
+    const template = getTemplate(type);
+    const locationInput = extractLocationValue(this.state.gatheredFields, template);
+
+    let preResolved: NYCLocation | GeocoderResult | null | undefined;
+    if (locationInput && this.state.pendingGeocodeLocation === locationInput && this.state.pendingGeocode) {
+      if (this.state.selectedLocation) {
+        preResolved = this.state.pendingGeocode.isFallback
+          ? { ...this.state.pendingGeocode, location: this.state.selectedLocation }
+          : this.state.selectedLocation;
+      } else {
+        preResolved = null;
+      }
+    }
 
     // Prepare handoff before persisting so geocoding/prep failures do not create drafts.
-    const packet = await this.prepareHandoffFn(type, this.state.gatheredFields);
+    const packet = await this.prepareHandoffFn(type, this.state.gatheredFields, preResolved);
     const geoMetadata = {
       ...(packet.latitude !== undefined ? { latitude: packet.latitude } : {}),
       ...(packet.longitude !== undefined ? { longitude: packet.longitude } : {}),
@@ -592,7 +701,7 @@ export class ConversationManager {
     return message;
   }
 
-  private handleSubmissionNumberResponse(userMessage: string): string {
+  private async handleSubmissionNumberResponse(userMessage: string): Promise<string> {
     const id = this.state.pendingComplaintId;
     const lower = userMessage.toLowerCase().trim();
 
@@ -767,6 +876,7 @@ export class ConversationManager {
 
     this.state.currentComplaint = { id: draft.id, type: draft.type };
     this.state.gatheredFields = { ...draft.fields };
+    this.clearGeocodeState();
     this.state.awaitingConfirmation = false;
     this.state.awaitingSubmissionNumber = true;
     this.state.pendingComplaintId = draft.id!;
@@ -775,7 +885,7 @@ export class ConversationManager {
   }
 
   /** Load a saved draft into the confirmation and edit loop so edits update it in place. */
-  editDraft(id?: number): string {
+  async editDraft(id?: number): Promise<string> {
     let targetId = id;
 
     if (targetId === undefined) {
@@ -800,6 +910,7 @@ export class ConversationManager {
 
     this.state.currentComplaint = { id: draft.id, type: draft.type };
     this.state.gatheredFields = { ...draft.fields };
+    this.clearGeocodeState();
     this.state.awaitingSubmissionNumber = false;
     this.state.pendingComplaintId = null;
     return this.showConfirmation();
@@ -886,8 +997,14 @@ export class ConversationManager {
           const sr = await getStatusByUniqueKey(c.nycUniqueKey);
           if (sr) {
             updateComplaint(c.id!, { nycStatus: sr.status, nycCheckedAt: new Date() });
-            lines.push(`${label}: ${sr.status}`);
+            const details = [sr.complaintType];
+            const address = sr.incidentAddress?.trim();
+            if (address) details.push(address);
+            const filedDate = formatShortDate(sr.createdDate);
+            if (filedDate) details.push(`filed ${filedDate}`);
+            lines.push(`${label}: ${sr.status} - ${details.join(', ')}`);
             if (sr.resolutionDescription) lines.push(`   ${sr.resolutionDescription}`);
+            lines.push(`   (wrong match? run "unlink ${c.id}")`);
             continue;
           }
         }
@@ -903,6 +1020,7 @@ export class ConversationManager {
             longitude: c.longitude,
             borough: c.borough ?? undefined,
             complaintTypes: template.openDataComplaintTypes,
+            excludeUniqueKeys: c.nycRejectedKeys,
             filedAfter,
             windowDays: 3,
             limit: 3,
@@ -917,6 +1035,7 @@ export class ConversationManager {
               crossStreets,
               borough: c.borough ?? undefined,
               complaintTypes: template.openDataComplaintTypes,
+              excludeUniqueKeys: c.nycRejectedKeys,
               filedAfter,
               windowDays: 3,
               limit: 5,
@@ -954,6 +1073,12 @@ export class ConversationManager {
             const where = cand.distanceMeters !== undefined ? `${Math.round(cand.distanceMeters)}m` : (cand.incidentAddress ?? 'nearby');
             lines.push(`   - ${cand.complaintType} (${cand.status}, ${where})`);
           }
+        } else if ((c.nycRejectedKeys?.length ?? 0) > 0) {
+          const skipped = c.nycRejectedKeys!.length;
+          const recordWord = skipped === 1 ? 'record' : 'records';
+          lines.push(
+            `${label}: no new match in NYC Open Data yet (${skipped} previously unlinked ${recordWord} skipped). Try again tomorrow.`
+          );
         } else {
           lines.push(`${label}: not in NYC Open Data yet (it updates ~daily). Try again tomorrow.`);
         }
@@ -978,13 +1103,15 @@ export class ConversationManager {
       return `Complaint #${id} is not linked to an NYC Open Data record.`;
     }
     const previousKey = complaint.nycUniqueKey;
+    const rejectedKeys = [...new Set([...(complaint.nycRejectedKeys ?? []), previousKey])];
     updateComplaint(id, {
       nycUniqueKey: null,
       nycStatus: null,
       nycCheckedAt: null,
+      nycRejectedKeys: rejectedKeys,
     });
     const template = getTemplate(complaint.type);
-    return `Unlinked #${id} ${template.displayName} (was key ${previousKey}). Run "track" to search for a new match.`;
+    return `Unlinked #${id} ${template.displayName} from NYC Open Data record ${previousKey}. Future "track" checks will skip it.`;
   }
 
   reset(): void {
@@ -995,6 +1122,10 @@ export class ConversationManager {
       awaitingConfirmation: false,
       awaitingSubmissionNumber: false,
       pendingComplaintId: null,
+      pendingGeocodeLocation: null,
+      pendingGeocode: null,
+      selectedLocation: null,
+      locationCandidates: [],
     };
   }
 
