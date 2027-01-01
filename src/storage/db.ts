@@ -33,6 +33,7 @@ const MIGRATION_COLUMNS: Record<string, string> = {
   nyc_unique_key: 'TEXT',
   nyc_status: 'TEXT',
   nyc_checked_at: 'TEXT',
+  nyc_rejected_keys: 'TEXT',
 };
 
 function runSchema(database: DatabaseType): void {

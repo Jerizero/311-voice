@@ -56,6 +56,14 @@ export interface GeocoderResult {
   location?: NYCLocation;
   alternatives?: NYCLocation[];
   error?: string;
+  /** True when the result came from local pattern matching rather than verified coordinates. */
+  isFallback?: boolean;
+}
+
+/** Check whether a location carries finite verified latitude/longitude coordinates. */
+export function hasVerifiedCoordinates(loc?: NYCLocation | null): boolean {
+  return typeof loc?.latitude === 'number' && Number.isFinite(loc.latitude)
+    && typeof loc?.longitude === 'number' && Number.isFinite(loc.longitude);
 }
 
 /** Location types that represent non-traditional addresses requiring manual map pinning. */
@@ -737,6 +745,8 @@ function fallbackGeocode(
   if (crossStreets) {
     return {
       success: true,
+      isFallback: true,
+      ...(geoSearchResult.error ? { error: geoSearchResult.error } : {}),
       location: {
         originalInput: input,
         formattedAddress: `${crossStreets.street1} and ${crossStreets.street2}, New York, NY`,
@@ -752,6 +762,8 @@ function fallbackGeocode(
   if (locationType === 'street_address') {
     return {
       success: true,
+      isFallback: true,
+      ...(geoSearchResult.error ? { error: geoSearchResult.error } : {}),
       location: {
         originalInput: input,
         formattedAddress: input.includes('New York') ? input : `${input}, New York, NY`,
@@ -766,6 +778,7 @@ function fallbackGeocode(
   // Unknown location type
   return {
     success: false,
+    isFallback: true,
     location: {
       originalInput: input,
       isStandardAddress: false,
