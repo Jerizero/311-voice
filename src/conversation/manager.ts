@@ -30,7 +30,8 @@ function parseServiceRequestNumber(text: string): string | null {
 }
 
 /** Extract a short YYYY-MM-DD date from a Socrata floating timestamp. */
-function formatShortDate(raw: string): string {
+function formatShortDate(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
   return match ? match[1] : trimmed;

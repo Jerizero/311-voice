@@ -25,6 +25,7 @@ const BOROUGH_ALIASES: Record<string, string> = {
 };
 
 const UNIQUE_KEY_RE = /^\d+$/;
+const MAX_SOQL_EXCLUDED_KEYS = 50;
 
 /** Escape a string literal for inclusion inside single-quoted SoQL strings. */
 export function escapeSoqlString(value: string): string {
@@ -74,7 +75,7 @@ export interface FindCandidatesOptions {
   complaintTypes?: string[];
   /** Bounding-box half-width in meters for coordinate queries (default 500). */
   radiusMeters?: number;
-  /** NYC Open Data unique_key values to omit client-side before applying limit. */
+  /** NYC Open Data unique_key values to exclude in SoQL (valid numeric keys) and client-side before applying limit. */
   excludeUniqueKeys?: string[];
   limit?: number;
 }
@@ -256,6 +257,17 @@ export async function findCandidates(opts: FindCandidatesOptions): Promise<Track
     const clause = crossStreetWhere(opts.crossStreets);
     if (clause) whereParts.push(clause);
   }
+  const excludedKeys = opts.excludeUniqueKeys
+    ? [...new Set(opts.excludeUniqueKeys.map((k) => k.trim()).filter(Boolean))]
+    : [];
+  const soqlExcludedKeys = excludedKeys
+    .filter((k) => UNIQUE_KEY_RE.test(k))
+    .slice(0, MAX_SOQL_EXCLUDED_KEYS);
+  if (soqlExcludedKeys.length > 0) {
+    whereParts.push(
+      `unique_key not in (${soqlExcludedKeys.map((k) => `'${escapeSoqlString(k)}'`).join(', ')})`
+    );
+  }
 
   const rows = await fetchRows({
     $select: SELECT_FIELDS,
@@ -266,11 +278,9 @@ export async function findCandidates(opts: FindCandidatesOptions): Promise<Track
 
   let candidates = rows.map(rowToTrackedSR);
 
-  if (opts.excludeUniqueKeys && opts.excludeUniqueKeys.length > 0) {
-    const excluded = new Set(opts.excludeUniqueKeys.map((k) => k.trim()).filter(Boolean));
-    if (excluded.size > 0) {
-      candidates = candidates.filter((c) => !excluded.has(c.uniqueKey.trim()));
-    }
+  if (excludedKeys.length > 0) {
+    const excluded = new Set(excludedKeys);
+    candidates = candidates.filter((c) => !excluded.has(c.uniqueKey.trim()));
   }
 
   if (opts.latitude !== undefined && opts.longitude !== undefined) {
