@@ -37,10 +37,15 @@ Analyze the user's message and respond with a JSON object:
 
 IMPORTANT: Use the exact field names listed above (e.g., "address" not "location", "locationType" not "type").
 
-If the user is asking about complaint history or status, respond with:
+If the user is asking to check the live status or NYC updates on their filed complaint(s), respond with:
+{
+  "intent": "track"
+}
+
+If the user is asking to list or view their saved/local complaint history, respond with:
 {
   "intent": "history",
-  "query": "<what they're asking about>"
+  "query": "<specific filter keyword like location, borough, complaint type, or SR number — or empty string \"\" for general history requests>"
 }
 
 If the user wants to cancel or abandon the current complaint:
@@ -108,11 +113,21 @@ export function buildExtractionPrompt(
 ): string {
   const allFields = [...template.requiredFields, ...template.optionalFields];
   const fieldDescriptions = allFields.map(f => {
-    if (f.type === 'select' && f.options) {
-      return `- ${f.name}: ${f.label} (valid values: ${f.options.join(', ')})`;
+    const hints: string[] = [];
+    if (!f.required) {
+      hints.push('optional');
     }
-    return `- ${f.name}: ${f.label}`;
+    if (f.type === 'select' && f.options) {
+      hints.push(`valid values: ${f.options.join(', ')}`);
+    } else if (f.type === 'boolean') {
+      hints.push('boolean: true or false');
+    }
+    return hints.length > 0
+      ? `- ${f.name}: ${f.label} (${hints.join('; ')})`
+      : `- ${f.name}: ${f.label}`;
   });
+
+  const availableTypes = getAllTemplates().map(t => t.type).join(', ');
 
   return `Extract information from this user message for a ${template.displayName} complaint.
 
@@ -124,9 +139,17 @@ ${JSON.stringify(gatheredFields, null, 2)}
 
 User message: "${userMessage}"
 
-Extract any new or updated field values from the message.
+If the user wants to cancel, abandon, or start over on this complaint, respond with:
+{"intent": "cancel"}
+
+If the user says this is actually a different complaint type (available types: ${availableTypes}), respond with:
+{"intent": "switch", "complaintType": "<type>", "extractedFields": {"<field>": "<value>"}}
+
+Otherwise, extract any new or updated field values from the message.
 For select fields, match to the closest valid option.
-Respond with a JSON object of field names to values. Only include fields that were mentioned or can be inferred.
+For boolean fields, return JSON true or false (not a string).
+If the user asks to remove or clear an optional field, set that field to null. Never set required fields to null.
+Respond with a JSON object of field names to values. Only include fields that were mentioned, cleared, or can be inferred.
 
 IMPORTANT: Use exact field names from the list above.
 

@@ -29,6 +29,35 @@ function parseServiceRequestNumber(text: string): string | null {
   return match ? match[1] : null;
 }
 
+const HISTORY_QUERY_STOP_WORDS = new Set(
+  (
+    'show me my list find get see view check what what\'s where where\'s which who when how many ' +
+    'are is was were been the a an in on at for of about from to with up out ' +
+    'i i\'ve ive i\'d i\'m you it it\'s them ones have haven\'t has had did do does can could would will ' +
+    'please thanks thank tell give pull look all everything anything something any some ' +
+    'recent past previous earlier before last latest current old older already so far yet still ' +
+    'here there this that that\'s these those complaint complaints report reports reported history ' +
+    'status issue issues file filed logged made started sent'
+  ).split(' ')
+);
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesTerm(searchable: string, term: string): boolean {
+  const escaped = escapeRegExp(term);
+  return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'i').test(searchable);
+}
+
+function extractHistoryQueryTerms(query: string): string[] {
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .map((token) => token.replace(/^[.,?!:;"'()]+|[.,?!:;"'()]+$/g, ''))
+    .filter((token) => token.length > 0 && !HISTORY_QUERY_STOP_WORDS.has(token));
+}
+
 /** Parse a positive complaint ID from bare ("3") or hash-prefixed ("#3") CLI input. */
 export function parseComplaintId(token: string): number | null {
   const match = token.trim().match(/^#?(\d+)$/);
@@ -39,42 +68,97 @@ export function parseComplaintId(token: string): number | null {
 
 export type DraftCommand =
   | { type: 'resume'; id?: number }
+  | { type: 'edit'; id?: number }
   | { type: 'log'; id: number; srInput: string }
   | { type: 'delete'; id: number }
   | { type: 'usage'; message: string; id?: number };
 
+const NATURAL_LANGUAGE_FOLLOWERS = new Set(['that', 'this', 'it', 'later', 'now', 'soon']);
+const RESUME_USAGE = 'Usage: resume [id] (e.g. "resume" or "resume 3"). Type "history" to see draft IDs.';
+const EDIT_USAGE = 'Usage: edit [id] (e.g. "edit" or "edit 3"). Type "history" to see draft IDs.';
+const LOG_USAGE = 'Usage: log <id> <sr> (e.g. "log 3 311-27497400")';
+const DELETE_USAGE = 'Usage: delete <id> (e.g. "delete 3"). Type "history" to see draft IDs.';
+
 /**
- * Parse a direct draft CLI command only when its verb, arity, ID, and (for `log`) SR argument are valid,
+ * Parse a direct draft CLI command when its verb, arity, ID, and (for `log`) SR argument are valid,
  * letting natural-language replies (e.g. "log blocking sidewalk", "log 3 feet", "delete that") fall through.
+ * When `options.idle` is true, bare or malformed draft commands return targeted usage help (or route
+ * digit-bearing malformed SR tokens to `logDraftSubmission`) instead of falling through to the LLM.
  */
-export function parseDraftCommand(input: string): DraftCommand | null {
+export function parseDraftCommand(
+  input: string,
+  options?: { idle?: boolean }
+): DraftCommand | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
   const parts = trimmed.split(/\s+/);
   const verb = parts[0].toLowerCase();
   const id = parts.length >= 2 ? parseComplaintId(parts[1]) : null;
+  const idle = options?.idle === true;
 
-  if (verb === 'resume') {
-    if (parts.length === 1) return { type: 'resume' };
-    return parts.length === 2 && id !== null ? { type: 'resume', id } : null;
+  if (verb === 'resume' || verb === 'edit') {
+    if (parts.length === 1) return { type: verb };
+    if (parts.length === 2 && id !== null) return { type: verb, id };
+    if (idle && parts.length === 2 && !NATURAL_LANGUAGE_FOLLOWERS.has(parts[1].toLowerCase())) {
+      return { type: 'usage', message: verb === 'resume' ? RESUME_USAGE : EDIT_USAGE };
+    }
+    return null;
   }
   if (verb === 'delete') {
-    return parts.length === 2 && id !== null ? { type: 'delete', id } : null;
-  }
-  if (verb === 'log' && id !== null) {
-    if (parts.length >= 3 && parseServiceRequestNumber(parts[2]) !== null) {
-      return { type: 'log', id, srInput: parts[2] };
+    if (parts.length === 2 && id !== null) return { type: 'delete', id };
+    if (
+      idle &&
+      (parts.length === 1 ||
+        (parts.length === 2 && !NATURAL_LANGUAGE_FOLLOWERS.has(parts[1].toLowerCase())))
+    ) {
+      return { type: 'usage', message: DELETE_USAGE };
     }
-    const hasSplitSr =
-      parts.length === 4 && /^311-?$/i.test(parts[2]) && /^\d{5,}$/.test(parts[3]);
-    if (hasSplitSr) {
-      return { type: 'usage', id, message: 'Usage: log <id> <sr> (e.g. "log 3 311-27497400")' };
+    return null;
+  }
+  if (verb === 'log') {
+    if (id !== null) {
+      if (parts.length >= 3 && parseServiceRequestNumber(parts[2]) !== null) {
+        return { type: 'log', id, srInput: parts[2] };
+      }
+      const hasSplitSr =
+        parts.length === 4 && /^311-?$/i.test(parts[2]) && /^\d{5,}$/.test(parts[3]);
+      if (hasSplitSr) {
+        return { type: 'usage', id, message: LOG_USAGE };
+      }
+      if (idle && parts.length === 2) {
+        return { type: 'usage', id, message: LOG_USAGE };
+      }
+      if (idle && parts.length === 3 && /\d/.test(parts[2])) {
+        return { type: 'log', id, srInput: parts[2] };
+      }
+      return null;
+    }
+    if (idle) {
+      if (parts.length === 1) {
+        return { type: 'usage', message: LOG_USAGE };
+      }
+      if (
+        (parts.length === 2 && /^#?-?\d/.test(parts[1])) ||
+        (parts.length === 3 && parseServiceRequestNumber(parts[2]) !== null)
+      ) {
+        return { type: 'usage', message: LOG_USAGE };
+      }
     }
   }
   return null;
 }
 
 const MODEL_NAME = 'gemini-3.1-pro-preview';
+
+const LOCAL_CANCEL_PHRASES = new Set([
+  'cancel',
+  'nevermind',
+  'never mind',
+  'stop',
+  'abort',
+  'forget it',
+  'start over',
+]);
 
 export type GenerateFn = (prompt: string) => Promise<string>;
 
@@ -187,12 +271,16 @@ export class ConversationManager {
       extractedFields?: unknown;
       needsClarification?: boolean;
       clarificationQuestion?: string;
-      intent?: 'history' | 'cancel';
+      intent?: 'history' | 'track' | 'cancel';
       query?: string;
     }>(responseText);
 
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return "I couldn't understand that. Could you describe what you'd like to report?";
+    }
+
+    if (parsed.intent === 'track') {
+      return this.trackComplaints();
     }
 
     if (parsed.intent === 'history') {
@@ -237,7 +325,7 @@ export class ConversationManager {
     const template = getTemplate(this.state.currentComplaint!.type as ComplaintType);
 
     const lower = userMessage.toLowerCase().trim();
-    if (lower === 'cancel' || lower === 'nevermind' || lower === 'never mind') {
+    if (LOCAL_CANCEL_PHRASES.has(lower)) {
       this.reset();
       return 'Okay, cancelled. What would you like to do?';
     }
@@ -254,6 +342,17 @@ export class ConversationManager {
     const responseText = await this.generate(extractPrompt);
 
     const extracted = parseJsonResponse<Record<string, unknown>>(responseText);
+    if (extracted && typeof extracted === 'object' && !Array.isArray(extracted)) {
+      if (extracted.intent === 'cancel') {
+        this.reset();
+        return 'Okay, cancelled. What would you like to do?';
+      }
+
+      if (extracted.intent === 'switch') {
+        return this.handleSwitchIntent(userMessage, extracted.complaintType, extracted.extractedFields);
+      }
+    }
+
     let changed = false;
     if (extracted && typeof extracted === 'object' && !Array.isArray(extracted)) {
       for (const [key, value] of Object.entries(extracted)) {
@@ -290,6 +389,48 @@ export class ConversationManager {
       this.state.messages.push({ role: 'assistant', content: noChangeMessage });
       return noChangeMessage;
     }
+
+    if (this.hasAllRequiredFields()) {
+      return this.showConfirmation();
+    }
+
+    const followUp = await this.generateFollowUp();
+    this.state.messages.push({ role: 'assistant', content: followUp });
+    return followUp;
+  }
+
+  private async handleSwitchIntent(
+    userMessage: string,
+    rawType: unknown,
+    rawFields: unknown,
+  ): Promise<string> {
+    const validType =
+      typeof rawType === 'string' && getAllTemplates().some((t) => t.type === rawType)
+        ? (rawType as ComplaintType)
+        : null;
+
+    this.reset();
+    this.state.messages.push({ role: 'user', content: userMessage });
+
+    if (!validType) {
+      return this.classifyAndStart(userMessage);
+    }
+
+    const newTemplate = getTemplate(validType);
+    const newFieldByName = new Map(
+      [...newTemplate.requiredFields, ...newTemplate.optionalFields].map((f) => [f.name, f]),
+    );
+    const sanitized = sanitizeExtractedFields(rawFields);
+    const validatedFields: Record<string, string | boolean> = {};
+    for (const [key, value] of Object.entries(sanitized)) {
+      const field = newFieldByName.get(key);
+      if (!field) continue;
+      if (typeof value === 'boolean' && field.type !== 'boolean') continue;
+      validatedFields[key] = value;
+    }
+
+    this.state.currentComplaint = { type: validType };
+    this.state.gatheredFields = validatedFields;
 
     if (this.hasAllRequiredFields()) {
       return this.showConfirmation();
@@ -356,8 +497,13 @@ export class ConversationManager {
    */
   private async submitComplaint(): Promise<string> {
     const type = this.state.currentComplaint!.type as ComplaintType;
+    const existingId = this.state.currentComplaint?.id;
+    const existingDraft = existingId !== undefined ? getComplaint(existingId) : null;
 
-    const complaint = createComplaint(type, this.state.gatheredFields);
+    const complaint =
+      existingDraft && existingDraft.status === 'draft'
+        ? updateComplaint(existingId!, { fields: this.state.gatheredFields })!
+        : createComplaint(type, this.state.gatheredFields);
     const packet = await prepareHandoff(type, this.state.gatheredFields);
 
     // Persist geocoded location for later status tracking.
@@ -372,7 +518,7 @@ export class ConversationManager {
       browserOpened = await openInBrowser(packet.portalUrl);
     }
 
-    const message = formatHandoff(packet, browserOpened);
+    const message = formatHandoff(packet, browserOpened, { includeUrl: true });
 
     // Await the SR number instead of pretending the complaint was filed.
     this.state.awaitingConfirmation = false;
@@ -386,10 +532,14 @@ export class ConversationManager {
     const id = this.state.pendingComplaintId;
     const lower = userMessage.toLowerCase().trim();
 
+    if (lower === 'edit') {
+      return id !== null ? this.editDraft(id) : this.showConfirmation();
+    }
+
     if (lower === 'skip' || lower === 'later' || lower === 'cancel' || lower === 'no') {
       const message =
         `No problem. It's saved as a draft (#${id}). ` +
-        `Run "resume ${id}" to reopen it, "log ${id} <SR>" once filed, or "delete ${id}" to remove it.\n\n` +
+        `Run "resume ${id}" to reopen it, "edit ${id}" to update it, "log ${id} <SR>" once filed, or "delete ${id}" to remove it.\n\n` +
         `What else can I help you with?`;
       this.reset();
       this.state.messages.push({ role: 'assistant', content: message });
@@ -421,32 +571,94 @@ export class ConversationManager {
     return message;
   }
 
-  private handleHistoryQuery(_query: string): string {
-    return this.showHistory();
+  private handleHistoryQuery(query?: string): string {
+    const trimmed = query?.trim() ?? '';
+    return this.showHistory(trimmed || undefined);
   }
 
-  /** Format the recent-complaints list with honest, per-status labels. */
-  showHistory(): string {
-    const complaints = listComplaints({ limit: 15 });
+  /** Format the recent-complaints list with honest, per-status labels and locations. */
+  showHistory(query?: string): string {
+    const trimmedQuery = query?.trim() ?? '';
+    const queryTerms = trimmedQuery ? extractHistoryQueryTerms(trimmedQuery) : [];
+    const isFiltered = queryTerms.length > 0;
+
+    const allComplaints = isFiltered ? listComplaints() : listComplaints({ limit: 15 });
+    const complaints = isFiltered
+      ? allComplaints.filter((c) => this.matchesHistoryQuery(c, trimmedQuery, queryTerms)).slice(0, 15)
+      : allComplaints;
 
     if (complaints.length === 0) {
+      if (isFiltered) {
+        return `No complaints matching "${trimmedQuery}". Type "history" to view all complaints.`;
+      }
       return "You haven't started any complaints yet.";
     }
 
-    const lines = ['Your recent complaints:\n'];
+    const header = isFiltered
+      ? `Complaints matching "${trimmedQuery}":\n`
+      : 'Your recent complaints:\n';
+    const lines = [header];
     for (const c of complaints) {
       const template = getTemplate(c.type);
       const date = c.createdAt.toLocaleDateString();
       lines.push(`#${c.id} - ${template.displayName} - ${this.statusLabel(c)} (${date})`);
+      const location = extractLocationValue(c.fields, template) ?? (c.borough?.trim() || null);
+      if (location) {
+        lines.push(`   Location: ${location}`);
+      }
       if (c.confirmationNumber) {
         lines.push(`   SR: ${c.confirmationNumber}`);
       }
     }
     if (complaints.some((c) => c.status === 'draft')) {
       lines.push('');
-      lines.push('Draft actions: "resume <id>" to reopen · "log <id> <SR>" to record SR · "delete <id>" to remove');
+      lines.push(
+        'Draft actions: "resume <id>" to reopen · "edit <id>" to edit · "log <id> <SR>" to record SR · "delete <id>" to remove'
+      );
     }
     return lines.join('\n');
+  }
+
+  private formatDraftList(drafts: ComplaintData[]): string {
+    return drafts
+      .map((d) => {
+        const template = getTemplate(d.type);
+        const location = extractLocationValue(d.fields, template);
+        const date = d.createdAt.toLocaleDateString();
+        return location
+          ? `#${d.id} - ${template.displayName} - ${location} (${date})`
+          : `#${d.id} - ${template.displayName} (${date})`;
+      })
+      .join('\n');
+  }
+
+  private matchesHistoryQuery(c: ComplaintData, rawQuery: string, terms: string[]): boolean {
+    const template = getTemplate(c.type);
+    const location = extractLocationValue(c.fields, template);
+    const fieldValues = Object.values(c.fields)
+      .filter((v): v is string | boolean => v !== null && v !== undefined && String(v).trim() !== '')
+      .map((v) => String(v));
+
+    const searchable = [
+      c.type,
+      c.type.replace(/-/g, ' '),
+      template.displayName,
+      location ?? '',
+      c.borough ?? '',
+      c.status,
+      this.statusLabel(c),
+      c.nycStatus ?? '',
+      c.confirmationNumber ?? '',
+      ...fieldValues,
+    ]
+      .join(' ')
+      .toLowerCase();
+
+    const normalizedRaw = rawQuery.toLowerCase();
+    if (matchesTerm(searchable, normalizedRaw)) {
+      return true;
+    }
+    return terms.every((term) => matchesTerm(searchable, term));
   }
 
   /** Reopen a saved draft, display its handoff packet, and enter the SR-number prompt. */
@@ -459,10 +671,7 @@ export class ConversationManager {
         return 'No saved drafts to resume.';
       }
       if (drafts.length > 1) {
-        const list = drafts
-          .map((d) => `#${d.id} - ${getTemplate(d.type).displayName}`)
-          .join('\n');
-        return `Multiple drafts found:\n${list}\n\nRun "resume <id>" to reopen one.`;
+        return `Multiple drafts found:\n${this.formatDraftList(drafts)}\n\nRun "resume <id>" to reopen one.`;
       }
       targetId = drafts[0].id!;
     }
@@ -492,13 +701,44 @@ export class ConversationManager {
 
     const message = formatHandoff(packet, browserOpened);
 
-    this.state.currentComplaint = { type: draft.type };
+    this.state.currentComplaint = { id: draft.id, type: draft.type };
     this.state.gatheredFields = { ...draft.fields };
     this.state.awaitingConfirmation = false;
     this.state.awaitingSubmissionNumber = true;
     this.state.pendingComplaintId = draft.id!;
     this.state.messages.push({ role: 'assistant', content: message });
     return message;
+  }
+
+  /** Load a saved draft into the confirmation and edit loop so edits update it in place. */
+  editDraft(id?: number): string {
+    let targetId = id;
+
+    if (targetId === undefined) {
+      const drafts = listComplaints({ status: 'draft' });
+      if (drafts.length === 0) {
+        return 'No saved drafts to edit.';
+      }
+      if (drafts.length > 1) {
+        return `Multiple drafts found:\n${this.formatDraftList(drafts)}\n\nRun "edit <id>" to edit one.`;
+      }
+      targetId = drafts[0].id!;
+    }
+
+    const draft = getComplaint(targetId);
+    if (!draft) {
+      return `Complaint #${targetId} not found. Type "history" to see your complaints.`;
+    }
+    if (draft.status !== 'draft') {
+      const sr = draft.confirmationNumber ? ` (SR ${draft.confirmationNumber})` : '';
+      return `Complaint #${targetId} is already filed${sr}. Type "track" to check its status.`;
+    }
+
+    this.state.currentComplaint = { id: draft.id, type: draft.type };
+    this.state.gatheredFields = { ...draft.fields };
+    this.state.awaitingSubmissionNumber = false;
+    this.state.pendingComplaintId = null;
+    return this.showConfirmation();
   }
 
   /** Attach an NYC 311 SR number to a saved draft and mark it as submitted. */

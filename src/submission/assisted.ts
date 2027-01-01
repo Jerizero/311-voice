@@ -197,6 +197,46 @@ export function getBrowserOpenCommand(
   return { cmd: 'xdg-open', args: [normalizedUrl] };
 }
 
+/**
+ * Dangerous loader, Node runtime, and browser-override variables stripped from
+ * child processes spawned by `openInBrowser` as defense in depth.
+ */
+const STRIPPED_CHILD_ENV_KEYS = new Set<string>([
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES',
+  'DYLD_LIBRARY_PATH',
+  'BROWSER',
+  'NODE_OPTIONS',
+  'NODE_TLS_REJECT_UNAUTHORIZED',
+]);
+
+/**
+ * Return true if `sourceEnv` contains any key that must be stripped before
+ * spawning an OS browser opener.
+ */
+function hasStrippedChildEnvKeys(sourceEnv: NodeJS.ProcessEnv = process.env): boolean {
+  return Object.entries(sourceEnv).some(
+    ([key, value]) => value !== undefined && STRIPPED_CHILD_ENV_KEYS.has(key.toUpperCase())
+  );
+}
+
+/**
+ * Build a sanitized copy of `process.env` for spawning OS browser openers,
+ * removing dangerous linker, Node runtime, and browser-override keys.
+ */
+export function sanitizeChildEnv(
+  sourceEnv: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (value !== undefined && !STRIPPED_CHILD_ENV_KEYS.has(key.toUpperCase())) {
+      sanitized[key] = value;
+    }
+  }
+  return sanitized;
+}
+
 export interface OpenInBrowserOptions {
   platform?: NodeJS.Platform;
   spawnFn?: (
@@ -228,8 +268,13 @@ export async function openInBrowser(
       resolve(opened);
     };
 
+    const spawnOptions: SpawnOptions = { detached: true, stdio: 'ignore' };
+    if (hasStrippedChildEnvKeys()) {
+      spawnOptions.env = sanitizeChildEnv();
+    }
+
     try {
-      const child = spawnFn(cmd, args, { detached: true, stdio: 'ignore' });
+      const child = spawnFn(cmd, args, spawnOptions);
       // Keep an error listener attached even after spawn so late child errors cannot crash the CLI.
       child.on('error', (error) => {
         logger.debug('  → Could not open browser:', error);
@@ -246,17 +291,54 @@ export async function openInBrowser(
   });
 }
 
+export interface FormatHandoffOptions {
+  /** Include the portal URL even when the browser was opened automatically. */
+  includeUrl?: boolean;
+}
+
+/** Return true if a portal URL points to the NYC 311 search page rather than a direct article. */
+function isPortalSearchUrl(url: string): boolean {
+  try {
+    const { pathname } = new URL(url);
+    return pathname === '/search' || pathname.startsWith('/search/');
+  } catch {
+    return false;
+  }
+}
+
+function formatHandoffFieldValue(value: unknown): string {
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  return String(value).trim();
+}
+
 /** Render a handoff packet as the message shown to the user in the CLI. */
-export function formatHandoff(packet: HandoffPacket, browserOpened: boolean): string {
+export function formatHandoff(
+  packet: HandoffPacket,
+  browserOpened: boolean,
+  options?: FormatHandoffOptions
+): string {
   const lines: string[] = [];
+  const isSearchPage = isPortalSearchUrl(packet.portalUrl);
+
   lines.push('');
   lines.push(`Everything's ready to file your ${packet.displayName} complaint.`);
   lines.push('');
-  lines.push(
-    browserOpened
-      ? '1. I opened the NYC 311 form in your browser.'
-      : `1. Open the NYC 311 form: ${packet.portalUrl}`
-  );
+  if (isSearchPage) {
+    lines.push(
+      browserOpened
+        ? `1. I opened the NYC 311 search page in your browser — select the matching ${packet.displayName} report form.`
+        : `1. Open the NYC 311 search page and select the matching ${packet.displayName} report form: ${packet.portalUrl}`
+    );
+  } else {
+    lines.push(
+      browserOpened
+        ? '1. I opened the NYC 311 form in your browser.'
+        : `1. Open the NYC 311 form: ${packet.portalUrl}`
+    );
+  }
+  if (browserOpened && options?.includeUrl) {
+    lines.push(`   Portal URL: ${packet.portalUrl}`);
+  }
 
   // Location step
   if (packet.locationInput) {
@@ -274,6 +356,27 @@ export function formatHandoff(packet: HandoffPacket, browserOpened: boolean): st
     }
   } else {
     lines.push('2. Enter the location on the form.');
+  }
+
+  const displayedLocations = new Set<string>();
+  if (packet.locationInput) {
+    displayedLocations.add(packet.locationInput.trim().toLowerCase());
+    if (packet.formattedAddress) {
+      displayedLocations.add(packet.formattedAddress.trim().toLowerCase());
+    }
+  }
+
+  const nonEmptyFields = packet.fields
+    .map((f) => ({
+      label: f.label,
+      value: f.value !== undefined && f.value !== null ? formatHandoffFieldValue(f.value) : '',
+    }))
+    .filter((f) => f.value !== '' && !displayedLocations.has(f.value.toLowerCase()));
+  if (nonEmptyFields.length > 0) {
+    lines.push('   Details to enter:');
+    for (const field of nonEmptyFields) {
+      lines.push(`   - ${field.label}: ${field.value}`);
+    }
   }
 
   lines.push('3. Paste this into the description box:');
