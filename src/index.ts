@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 
-import { createInterface } from 'node:readline';
 import { Command } from 'commander';
 import { ConversationManager } from './conversation/manager.js';
-import { routeCliCommand } from './conversation/commands.js';
 import { getAllTemplates } from './complaints/templates/index.js';
-import { promptLabel } from './conversation/prompt-label.js';
+import { runRepl } from './cli/repl.js';
+import { closeDb } from './storage/db.js';
 import { loadEnv } from './utils/env.js';
 import { formatUserError } from './utils/errors.js';
 
@@ -94,54 +93,21 @@ async function main() {
 
   const manager = new ConversationManager(undefined, options.browser);
 
-  const rl = createInterface({
+  await runRepl({
+    manager,
     input: process.stdin,
     output: process.stdout,
+    errorOutput: process.stderr,
+    helpText: HELP,
+    onClose: closeDb,
+    formatError: formatUserError,
   });
 
-  const prompt = () => {
-    rl.question('\n' + promptLabel(manager.getState()), async (input) => {
-      const trimmed = input.trim();
-
-      if (!trimmed) {
-        prompt();
-        return;
-      }
-
-      try {
-        const result = await routeCliCommand(trimmed, manager, HELP);
-        if (result.handled) {
-          if (result.output) {
-            if (result.exit) {
-              console.log(`\n${result.output}\n`);
-            } else if (result.output === HELP) {
-              console.log(HELP);
-            } else {
-              console.log('\n' + result.output);
-            }
-          }
-          if (result.exit) {
-            rl.close();
-            process.exit(0);
-          }
-          prompt();
-          return;
-        }
-
-        const response = await manager.processMessage(trimmed);
-        console.log('\n' + response);
-      } catch (error) {
-        console.error('\n❌ ' + formatUserError(error));
-      }
-
-      prompt();
-    });
-  };
-
-  prompt();
+  process.exit(0);
 }
 
 main().catch((error) => {
+  closeDb();
   console.error('\n❌ ' + formatUserError(error));
   process.exit(1);
 });
