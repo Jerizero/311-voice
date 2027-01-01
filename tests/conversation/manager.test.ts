@@ -1081,6 +1081,39 @@ describe('ConversationManager', () => {
     assert.ok(formatUserError(caught).includes('GEMINI_API_KEY'));
   });
 
+  it('rolls back state when handleSubmissionNumberResponse fails while awaiting an SR number', async () => {
+    const draft = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
+    const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+    await mgr.resumeDraft(draft.id!);
+    const beforeState = mgr.getState();
+
+    const originalHandler = (mgr as unknown as {
+      handleSubmissionNumberResponse: (msg: string) => Promise<string> | string;
+    }).handleSubmissionNumberResponse;
+    (mgr as unknown as {
+      handleSubmissionNumberResponse: (msg: string) => Promise<string>;
+    }).handleSubmissionNumberResponse = async () => {
+      throw new Error('Transient SR save failure');
+    };
+
+    try {
+      await assert.rejects(() => mgr.processMessage('311-27497400'), /Transient SR save failure/);
+    } finally {
+      (mgr as unknown as {
+        handleSubmissionNumberResponse: (msg: string) => Promise<string> | string;
+      }).handleSubmissionNumberResponse = originalHandler;
+    }
+
+    assert.deepEqual(mgr.getState().messages, beforeState.messages);
+    assert.equal(mgr.getState().awaitingSubmissionNumber, true);
+    assert.equal(mgr.getState().pendingComplaintId, draft.id);
+
+    const retryOut = await mgr.processMessage('311-27497400');
+    assert.ok(retryOut.includes('311-27497400'), retryOut);
+    assert.equal(getComplaint(draft.id!)?.status, 'submitted');
+    assert.equal(getComplaint(draft.id!)?.confirmationNumber, '311-27497400');
+  });
+
   it('parseDraftCommand handles edit commands and idle usage guidance without breaking natural language', () => {
     assert.deepEqual(parseDraftCommand('edit'), { type: 'edit' });
     assert.deepEqual(parseDraftCommand('EDIT #3'), { type: 'edit', id: 3 });

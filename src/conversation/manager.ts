@@ -300,7 +300,7 @@ export class ConversationManager {
 
     try {
       if (this.state.awaitingSubmissionNumber) {
-        return this.handleSubmissionNumberResponse(userMessage);
+        return await this.handleSubmissionNumberResponse(userMessage);
       }
 
       if (this.state.awaitingConfirmation) {
