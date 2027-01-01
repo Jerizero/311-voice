@@ -47,9 +47,20 @@ export async function routeCliCommand(
     return { handled: false };
   }
 
-  const draftCmd = parseDraftCommand(trimmed);
+  const draftCmd = parseDraftCommand(trimmed, { idle: !midComplaint });
   const isUnlinkCmd = cmd === 'unlink' || cmd.startsWith('unlink ');
-  if (midComplaint && (cmd === 'track' || isUnlinkCmd || draftCmd?.type === 'resume')) {
+  const isEditForCurrent =
+    draftCmd?.type === 'edit' &&
+    draftCmd.id === undefined &&
+    (state.awaitingConfirmation || state.awaitingSubmissionNumber);
+
+  if (
+    midComplaint &&
+    (cmd === 'track' ||
+      isUnlinkCmd ||
+      draftCmd?.type === 'resume' ||
+      (draftCmd?.type === 'edit' && !isEditForCurrent))
+  ) {
     return { handled: true, output: blockedHint(state) };
   }
 
@@ -61,9 +72,10 @@ export async function routeCliCommand(
     return { handled: true, output };
   }
   if (cmd === 'track') return { handled: true, output: await manager.trackComplaints() };
-  if (draftCmd) {
+  if (draftCmd && !isEditForCurrent) {
     if (draftCmd.type === 'usage') return { handled: true, output: draftCmd.message };
     if (draftCmd.type === 'resume') return { handled: true, output: await manager.resumeDraft(draftCmd.id) };
+    if (draftCmd.type === 'edit') return { handled: true, output: await manager.editDraft(draftCmd.id) };
     if (draftCmd.type === 'log') return { handled: true, output: manager.logDraftSubmission(draftCmd.id, draftCmd.srInput) };
     if (draftCmd.type === 'delete') return { handled: true, output: manager.deleteDraft(draftCmd.id) };
   }
