@@ -50,7 +50,7 @@ click. Paste back the SR number and I'll track its status for you.
 
 ${wrap('Types: ' + getAllTemplates().map((t) => t.displayName.toLowerCase()).join(' · '), 76)}
 
-Commands: "history" · "resume" · "log" · "delete" · "track" · "unlink <id>" · "help" · "cancel" · "quit"
+Commands: "history" · "resume [id]" · "edit [id]" · "log <id> <sr>" · "delete <id>" · "track" · "unlink <id>" · "help" · "cancel" · "quit"
 `;
 
 const HELP = `
@@ -65,6 +65,7 @@ How this works:
 Commands:
   history          list your complaints and their status
   resume [id]      reopen a saved draft to finish filing
+  edit [id]        review and update a saved draft before filing
   log <id> <sr>    attach an SR number to a saved draft
   delete <id>      remove a saved draft
   track            check filed complaints against NYC Open Data
