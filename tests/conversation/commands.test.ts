@@ -96,4 +96,40 @@ describe('routeCliCommand', () => {
     assert.equal(getComplaint(draft2.id!), null);
     assert.deepEqual(await routeCliCommand('there is a pothole on 5th ave', mgr, TEST_HELP), { handled: false });
   });
+
+  it('routes idle draft usage help, edit [id], mid-complaint edit blocking, and bare edit passthrough', async () => {
+    const draft = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
+    const mgr = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL]));
+
+    assert.ok((await routeCliCommand('log', mgr, TEST_HELP)).output?.includes('Usage: log'));
+    assert.ok((await routeCliCommand('delete', mgr, TEST_HELP)).output?.includes('Usage: delete'));
+    assert.ok((await routeCliCommand('edit abc', mgr, TEST_HELP)).output?.includes('Usage: edit'));
+
+    // Idle edit opens the draft into awaitingConfirmation
+    const editRes = await routeCliCommand(`edit ${draft.id}`, mgr, TEST_HELP);
+    assert.equal(editRes.handled, true);
+    assert.ok(editRes.output?.includes('123 Main Street'), editRes.output);
+    assert.equal(mgr.getState().awaitingConfirmation, true);
+
+    // Bare "edit" passes through during confirmation, while "edit <id>" is blocked
+    assert.deepEqual(await routeCliCommand('edit', mgr, TEST_HELP), { handled: false });
+    const blockedConfirm = await routeCliCommand(`edit ${draft.id}`, mgr, TEST_HELP);
+    assert.equal(blockedConfirm.handled, true);
+    assert.ok(blockedConfirm.output?.includes('yes'), blockedConfirm.output);
+
+    // Advance to awaitingSubmissionNumber: bare "edit" passes through, "edit <id>" is blocked
+    await mgr.processMessage('yes');
+    assert.equal(mgr.getState().awaitingSubmissionNumber, true);
+    assert.deepEqual(await routeCliCommand('edit', mgr, TEST_HELP), { handled: false });
+    const blockedSr = await routeCliCommand(`edit ${draft.id}`, mgr, TEST_HELP);
+    assert.equal(blockedSr.handled, true);
+    assert.ok(blockedSr.output?.includes('SR number'), blockedSr.output);
+
+    // During gathering, both bare "edit" and "edit <id>" are blocked
+    mgr.reset();
+    await mgr.processMessage('Snow at 456 Broadway');
+    const blockedGather = await routeCliCommand('edit', mgr, TEST_HELP);
+    assert.equal(blockedGather.handled, true);
+    assert.ok(blockedGather.output?.includes('cancel'), blockedGather.output);
+  });
 });
