@@ -45,7 +45,7 @@ If the user is asking to check the live status or NYC updates on their filed com
 If the user is asking to list or view their saved/local complaint history, respond with:
 {
   "intent": "history",
-  "query": "<what they're asking about>"
+  "query": "<specific filter keyword like location, borough, complaint type, or SR number — or empty string \"\" for general history requests>"
 }
 
 If the user wants to cancel or abandon the current complaint:
