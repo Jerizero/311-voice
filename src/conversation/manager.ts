@@ -50,6 +50,14 @@ function parseServiceRequestNumber(text: string): string | null {
   return match ? match[1] : null;
 }
 
+/** Extract a short YYYY-MM-DD date from a Socrata floating timestamp. */
+function formatShortDate(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : trimmed;
+}
+
 const HISTORY_QUERY_STOP_WORDS = new Set(
   (
     'show me my list find get see view check what what\'s where where\'s which who when how many ' +
@@ -916,8 +924,14 @@ export class ConversationManager {
           const sr = await getStatusByUniqueKey(c.nycUniqueKey);
           if (sr) {
             updateComplaint(c.id!, { nycStatus: sr.status, nycCheckedAt: new Date() });
-            lines.push(`${label}: ${sr.status}`);
+            const details = [sr.complaintType];
+            const address = sr.incidentAddress?.trim();
+            if (address) details.push(address);
+            const filedDate = formatShortDate(sr.createdDate);
+            if (filedDate) details.push(`filed ${filedDate}`);
+            lines.push(`${label}: ${sr.status} - ${details.join(', ')}`);
             if (sr.resolutionDescription) lines.push(`   ${sr.resolutionDescription}`);
+            lines.push(`   (wrong match? run "unlink ${c.id}")`);
             continue;
           }
         }
@@ -933,6 +947,7 @@ export class ConversationManager {
             longitude: c.longitude,
             borough: c.borough ?? undefined,
             complaintTypes: template.openDataComplaintTypes,
+            excludeUniqueKeys: c.nycRejectedKeys,
             filedAfter,
             windowDays: 3,
             limit: 3,
@@ -947,6 +962,7 @@ export class ConversationManager {
               crossStreets,
               borough: c.borough ?? undefined,
               complaintTypes: template.openDataComplaintTypes,
+              excludeUniqueKeys: c.nycRejectedKeys,
               filedAfter,
               windowDays: 3,
               limit: 5,
@@ -984,6 +1000,12 @@ export class ConversationManager {
             const where = cand.distanceMeters !== undefined ? `${Math.round(cand.distanceMeters)}m` : (cand.incidentAddress ?? 'nearby');
             lines.push(`   - ${cand.complaintType} (${cand.status}, ${where})`);
           }
+        } else if ((c.nycRejectedKeys?.length ?? 0) > 0) {
+          const skipped = c.nycRejectedKeys!.length;
+          const recordWord = skipped === 1 ? 'record' : 'records';
+          lines.push(
+            `${label}: no new match in NYC Open Data yet (${skipped} previously unlinked ${recordWord} skipped). Try again tomorrow.`
+          );
         } else {
           lines.push(`${label}: not in NYC Open Data yet (it updates ~daily). Try again tomorrow.`);
         }
@@ -1008,13 +1030,15 @@ export class ConversationManager {
       return `Complaint #${id} is not linked to an NYC Open Data record.`;
     }
     const previousKey = complaint.nycUniqueKey;
+    const rejectedKeys = [...new Set([...(complaint.nycRejectedKeys ?? []), previousKey])];
     updateComplaint(id, {
       nycUniqueKey: null,
       nycStatus: null,
       nycCheckedAt: null,
+      nycRejectedKeys: rejectedKeys,
     });
     const template = getTemplate(complaint.type);
-    return `Unlinked #${id} ${template.displayName} (was key ${previousKey}). Run "track" to search for a new match.`;
+    return `Unlinked #${id} ${template.displayName} from NYC Open Data record ${previousKey}. Future "track" checks will skip it.`;
   }
 
   reset(): void {

@@ -15,6 +15,25 @@ interface DbComplaint {
   nyc_unique_key: string | null;
   nyc_status: string | null;
   nyc_checked_at: string | null;
+  nyc_rejected_keys: string | null;
+}
+
+function parseRejectedKeys(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return [
+      ...new Set(
+        parsed
+          .filter((k): k is string => typeof k === 'string')
+          .map((k) => k.trim())
+          .filter(Boolean)
+      ),
+    ];
+  } catch {
+    return [];
+  }
 }
 
 function toComplaintData(row: DbComplaint): ComplaintData {
@@ -32,6 +51,7 @@ function toComplaintData(row: DbComplaint): ComplaintData {
     nycUniqueKey: row.nyc_unique_key,
     nycStatus: row.nyc_status,
     nycCheckedAt: row.nyc_checked_at ? new Date(row.nyc_checked_at) : null,
+    nycRejectedKeys: parseRejectedKeys(row.nyc_rejected_keys),
   };
 }
 
@@ -67,6 +87,7 @@ export function updateComplaint(
     nycUniqueKey: string | null;
     nycStatus: string | null;
     nycCheckedAt: Date | null;
+    nycRejectedKeys: string[] | null;
   }>
 ): ComplaintData | null {
   const sets: string[] = [];
@@ -111,6 +132,17 @@ export function updateComplaint(
   if (updates.nycCheckedAt !== undefined) {
     sets.push('nyc_checked_at = ?');
     values.push(updates.nycCheckedAt ? updates.nycCheckedAt.toISOString() : null);
+  }
+  if (updates.nycRejectedKeys !== undefined) {
+    sets.push('nyc_rejected_keys = ?');
+    if (updates.nycRejectedKeys === null) {
+      values.push(null);
+    } else {
+      const cleaned = [
+        ...new Set(updates.nycRejectedKeys.map((k) => k.trim()).filter(Boolean)),
+      ];
+      values.push(JSON.stringify(cleaned));
+    }
   }
 
   if (sets.length === 0) return getComplaint(id);
