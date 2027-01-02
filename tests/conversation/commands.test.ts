@@ -7,7 +7,7 @@ import { setupTestDb, cleanTestDb, teardownTestDb } from '../helpers/db-setup.js
 import { ConversationManager } from '../../src/conversation/manager.js';
 import { routeCliCommand } from '../../src/conversation/commands.js';
 import { createComplaint, getComplaint, updateComplaint } from '../../src/storage/complaints.js';
-import { mockGenerate, CLASSIFY_SNOW_ICE, CLASSIFY_SNOW_ICE_PARTIAL, FOLLOW_UP_LOCATION } from '../helpers/mock-generate.js';
+import { mockGenerate, CLASSIFY_SNOW_ICE, CLASSIFY_SNOW_ICE_PARTIAL } from '../helpers/mock-generate.js';
 
 const TEST_HELP = 'HELP TEXT';
 
@@ -24,7 +24,7 @@ describe('routeCliCommand', () => {
     assert.ok(idleRes.output?.toLowerCase().includes('nothing to cancel'), idleRes.output);
     assert.equal(calls, 0);
 
-    const gatherMgr = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL, FOLLOW_UP_LOCATION]));
+    const gatherMgr = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL]));
     await gatherMgr.processMessage('Snow at 456 Broadway');
     assert.equal((await routeCliCommand('cancel', gatherMgr, TEST_HELP)).handled, true);
     assert.equal(gatherMgr.getState().currentComplaint, null);
@@ -38,7 +38,7 @@ describe('routeCliCommand', () => {
 
   it('allows read-only history in all states without mutating ConversationState', async () => {
     createComplaint('pothole', { location: '100 Main St', surface: 'Street/roadway' });
-    const mgr = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL, FOLLOW_UP_LOCATION, JSON.stringify({ locationType: 'Sidewalk' })]));
+    const mgr = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL, JSON.stringify({ locationType: 'Sidewalk' })]));
 
     for (const step of [
       async () => {},
@@ -56,7 +56,7 @@ describe('routeCliCommand', () => {
   });
 
   it('prints state-specific hints when track is blocked mid-complaint', async () => {
-    const mgr = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL, FOLLOW_UP_LOCATION, JSON.stringify({ locationType: 'Sidewalk' })]));
+    const mgr = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL, JSON.stringify({ locationType: 'Sidewalk' })]));
     await mgr.processMessage('Snow at 456 Broadway');
     const gatherTrack = await routeCliCommand('track', mgr, TEST_HELP);
     assert.ok(gatherTrack.handled && gatherTrack.output?.includes('cancel'), gatherTrack.output);
@@ -99,7 +99,7 @@ describe('routeCliCommand', () => {
 
   it('routes idle draft usage help, edit [id], mid-complaint edit blocking, and bare edit passthrough', async () => {
     const draft = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
-    const mgr = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL, FOLLOW_UP_LOCATION]));
+    const mgr = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL]));
 
     assert.ok((await routeCliCommand('log', mgr, TEST_HELP)).output?.includes('Usage: log'));
     assert.ok((await routeCliCommand('delete', mgr, TEST_HELP)).output?.includes('Usage: delete'));
