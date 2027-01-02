@@ -37,12 +37,28 @@ const baseState: ConversationState = {
 describe('withProgress', () => {
   it('renders animated spinner on TTY, clears line on success, and stops timer', async () => {
     delete process.env.LOG_LEVEL;
-    const { stream, chunks } = createMockStream(true);
+    let onTick!: () => void;
+    const ticked = new Promise<void>((resolve, reject) => {
+      const guard = setTimeout(() => reject(new Error('spinner did not tick within 2s')), 2000);
+      onTick = () => {
+        clearTimeout(guard);
+        resolve();
+      };
+    });
+    const chunks: string[] = [];
+    const stream: ProgressStream = {
+      isTTY: true,
+      write(chunk: string) {
+        chunks.push(chunk);
+        if (chunks.length >= 2) onTick();
+        return true;
+      },
+    };
 
     const result = await withProgress(
       'Thinking...',
       async () => {
-        await delay(35);
+        await ticked;
         return 'done';
       },
       { stream, intervalMs: 10, frames: ['-', '\\', '|', '/'] },
@@ -51,6 +67,7 @@ describe('withProgress', () => {
     assert.equal(result, 'done');
     assert.ok(chunks.length >= 3, `expected initial + tick + clear writes, got ${chunks.length}`);
     assert.equal(chunks[0], '\r\x1b[K- Thinking...');
+    assert.equal(chunks[1], '\r\x1b[K\\ Thinking...');
     assert.equal(chunks[chunks.length - 1], '\r\x1b[K');
 
     const countAfterFinish = chunks.length;
