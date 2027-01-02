@@ -16,6 +16,7 @@ export interface RunReplOptions {
   helpText?: string;
   onClose?: () => void;
   routeCommand?: typeof routeCliCommand;
+  formatError?: (error: unknown) => string;
 }
 
 export async function runRepl({
@@ -26,6 +27,7 @@ export async function runRepl({
   helpText = '',
   onClose,
   routeCommand = routeCliCommand,
+  formatError,
 }: RunReplOptions): Promise<void> {
   const rl = createInterface({ input, output });
   let rlClosed = false;
@@ -99,7 +101,9 @@ export async function runRepl({
         writeOut('\n' + response);
       } catch (error) {
         if (shuttingDown) break;
-        if (error instanceof Error) {
+        if (formatError) {
+          writeErr(`\n❌ ${formatError(error)}`);
+        } else if (error instanceof Error) {
           writeErr(`\n❌ Error: ${error.message}`);
         } else {
           writeErr('\n❌ An unexpected error occurred');

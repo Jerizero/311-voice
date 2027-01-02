@@ -20,6 +20,8 @@ import {
   updateComplaint,
 } from '../../src/storage/complaints.js';
 import { PORTAL_URLS } from '../../src/submission/selectors.js';
+import { prepareHandoff } from '../../src/submission/assisted.js';
+import { formatUserError } from '../../src/utils/errors.js';
 import {
   mockGenerate,
   CLASSIFY_SNOW_ICE,
@@ -983,6 +985,128 @@ describe('ConversationManager', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it('rejects stalled Gemini requests on timeout, aborts the signal, and rolls back state', async () => {
+    let aborted = false;
+    const stalledGen = (_prompt: string, signal?: AbortSignal) =>
+      new Promise<string>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => {
+          aborted = true;
+          reject(signal.reason);
+        });
+      });
+
+    const mgr = new ConversationManager(undefined, false, stalledGen, { timeoutMs: 25 });
+    await assert.rejects(
+      () => mgr.processMessage('Ice on sidewalk at 123 Main Street'),
+      (err: unknown) => err instanceof Error && err.name === 'TimeoutError'
+    );
+    assert.equal(aborted, true);
+    assert.deepEqual(mgr.getState().messages, []);
+    assert.equal(mgr.getState().currentComplaint, null);
+    assert.deepEqual(mgr.getState().gatheredFields, {});
+  });
+
+  it('rolls back messages, complaint, and fields when classifyAndStart or continueGathering throws', async () => {
+    const mgr1 = new ConversationManager(undefined, false, async () => {
+      throw new Error('Gemini 503');
+    });
+    await assert.rejects(() => mgr1.processMessage('Snow at 456 Broadway'), /Gemini 503/);
+    assert.deepEqual(mgr1.getState().messages, []);
+    assert.equal(mgr1.getState().currentComplaint, null);
+    assert.deepEqual(mgr1.getState().gatheredFields, {});
+
+    let m = 0;
+    const mgr2 = new ConversationManager(undefined, false, async () => {
+      m += 1;
+      if (m === 1) return CLASSIFY_SNOW_ICE_PARTIAL;
+      throw new Error('Gemini 429');
+    });
+    await mgr2.processMessage('Snow at 456 Broadway');
+    const beforeState = mgr2.getState();
+    await assert.rejects(() => mgr2.processMessage('the whole block'), /Gemini 429/);
+    assert.deepEqual(mgr2.getState().messages, beforeState.messages);
+    assert.deepEqual(mgr2.getState().gatheredFields, beforeState.gatheredFields);
+  });
+
+  it('keeps submitComplaint idempotent across mid-flight failures before or after DB persistence', async () => {
+    let handoffAttempts = 0;
+    const mgr1 = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE]), {
+      prepareHandoffFn: async (type, fields, preResolved) => {
+        if (++handoffAttempts === 1) throw new Error('Transient handoff failure');
+        return prepareHandoff(type, fields, preResolved);
+      },
+    });
+    await mgr1.processMessage('Ice on sidewalk at 123 Main Street');
+    await assert.rejects(() => mgr1.processMessage('submit'), /Transient handoff failure/);
+    assert.equal(listComplaints({ status: 'draft' }).length, 0);
+    assert.equal(mgr1.getState().awaitingConfirmation, true);
+    assert.ok((await mgr1.processMessage('submit')).toLowerCase().includes('ready to file'));
+    assert.equal(listComplaints({ status: 'draft' }).length, 1);
+
+    cleanTestDb();
+    let browserAttempts = 0;
+    const mgr2 = new ConversationManager(undefined, true, mockGenerate([CLASSIFY_SNOW_ICE]), {
+      openInBrowserFn: async () => {
+        if (++browserAttempts === 1) throw new Error('Browser launcher error');
+        return true;
+      },
+    });
+    await mgr2.processMessage('Ice on sidewalk at 123 Main Street');
+    await assert.rejects(() => mgr2.processMessage('submit'), /Browser launcher error/);
+    const savedId = mgr2.getState().pendingComplaintId;
+    assert.equal(listComplaints({ status: 'draft' }).length, 1);
+    assert.equal(mgr2.getState().awaitingConfirmation, true);
+    assert.ok(savedId !== null);
+    assert.ok((await mgr2.processMessage('submit')).toLowerCase().includes('ready to file'));
+    assert.deepEqual(listComplaints({ status: 'draft' }).map((d) => d.id), [savedId]);
+  });
+
+  it('tags errors thrown from generate() as Gemini so formatUserError uses Gemini-specific guidance', async () => {
+    const mgr = new ConversationManager(undefined, false, async () => {
+      throw Object.assign(new Error('Forbidden'), { status: 403 });
+    });
+    let caught: unknown;
+    try {
+      await mgr.processMessage('Ice on sidewalk at 123 Main Street');
+    } catch (error) {
+      caught = error;
+    }
+    assert.ok(formatUserError(caught).includes('GEMINI_API_KEY'));
+  });
+
+  it('rolls back state when handleSubmissionNumberResponse fails while awaiting an SR number', async () => {
+    const draft = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'Sidewalk' });
+    const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+    await mgr.resumeDraft(draft.id!);
+    const beforeState = mgr.getState();
+
+    const originalHandler = (mgr as unknown as {
+      handleSubmissionNumberResponse: (msg: string) => Promise<string> | string;
+    }).handleSubmissionNumberResponse;
+    (mgr as unknown as {
+      handleSubmissionNumberResponse: (msg: string) => Promise<string>;
+    }).handleSubmissionNumberResponse = async () => {
+      throw new Error('Transient SR save failure');
+    };
+
+    try {
+      await assert.rejects(() => mgr.processMessage('311-27497400'), /Transient SR save failure/);
+    } finally {
+      (mgr as unknown as {
+        handleSubmissionNumberResponse: (msg: string) => Promise<string> | string;
+      }).handleSubmissionNumberResponse = originalHandler;
+    }
+
+    assert.deepEqual(mgr.getState().messages, beforeState.messages);
+    assert.equal(mgr.getState().awaitingSubmissionNumber, true);
+    assert.equal(mgr.getState().pendingComplaintId, draft.id);
+
+    const retryOut = await mgr.processMessage('311-27497400');
+    assert.ok(retryOut.includes('311-27497400'), retryOut);
+    assert.equal(getComplaint(draft.id!)?.status, 'submitted');
+    assert.equal(getComplaint(draft.id!)?.confirmationNumber, '311-27497400');
   });
 
   it('completes a 3-turn residential noise filing in exactly 3 LLM calls using inline followUpQuestion', async () => {

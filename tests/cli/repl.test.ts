@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { runRepl, type ReplManager } from '../../src/cli/repl.js';
 import type { ConversationState } from '../../src/complaints/types.js';
+import { formatUserError } from '../../src/utils/errors.js';
 
 const idleState: ConversationState = {
   currentComplaint: null, gatheredFields: {}, messages: [],
@@ -158,5 +159,31 @@ describe('runRepl', () => {
     const empty = await runWithRoute(async () => ({ handled: true, exit: true }));
     assert.equal(count(empty.out, 'Goodbye!'), 1);
     assert.equal(empty.closes, 1);
+  });
+
+  it('uses formatError when provided and keeps the REPL running after failures', async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const errorOutput = new PassThrough();
+    let out = '', err = '';
+    output.on('data', (c) => { out += c.toString(); });
+    errorOutput.on('data', (c) => { err += c.toString(); });
+    const sqliteErr = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+    const manager: ReplManager = {
+      getState: () => idleState,
+      reset: () => {},
+      unlinkComplaint: () => '',
+      trackComplaints: async () => '',
+      showHistory: () => { throw sqliteErr; },
+      resumeDraft: async () => '',
+      logDraftSubmission: () => '',
+      deleteDraft: () => '',
+      processMessage: async (msg) => `reply:${msg}`,
+    };
+    input.end('history\npothole on 5th\nquit\n');
+    await runRepl({ manager, input, output, errorOutput, formatError: formatUserError });
+    assert.match(err, /❌ The local complaint database is busy/);
+    assert.match(out, /reply:pothole on 5th/);
+    assert.equal(count(out, 'Goodbye!'), 1);
   });
 });

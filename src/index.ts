@@ -6,6 +6,7 @@ import { getAllTemplates } from './complaints/templates/index.js';
 import { runRepl } from './cli/repl.js';
 import { closeDb } from './storage/db.js';
 import { loadEnv } from './utils/env.js';
+import { formatUserError } from './utils/errors.js';
 
 const program = new Command();
 
@@ -99,6 +100,7 @@ async function main() {
     errorOutput: process.stderr,
     helpText: HELP,
     onClose: closeDb,
+    formatError: formatUserError,
   });
 
   process.exit(0);
@@ -106,6 +108,6 @@ async function main() {
 
 main().catch((error) => {
   closeDb();
-  console.error('\n❌', error instanceof Error ? error.message : 'unexpected error');
+  console.error('\n❌ ' + formatUserError(error));
   process.exit(1);
 });
