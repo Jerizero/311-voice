@@ -12,6 +12,7 @@
  */
 
 import { fetchJson, isRecord } from '../utils/http.js';
+import { logger } from '../utils/logger.js';
 
 export interface NYCLocation {
   /** Original natural language input */
@@ -672,7 +673,7 @@ export async function geocodeNYCLocation(input: string): Promise<GeocoderResult>
     if (matched) {
       const [landmark, data] = matched;
       const landmarkType = detectLocationType(landmark);
-      console.log(`[Geocoder] Matched known landmark: ${landmark}`);
+      logger.debug(`[Geocoder] Matched known landmark: ${landmark}`);
       return {
         success: true,
         location: {
@@ -697,7 +698,7 @@ export async function geocodeNYCLocation(input: string): Promise<GeocoderResult>
   }
 
   // 2. Try NYC GeoSearch API
-  console.log('[Geocoder] Querying NYC GeoSearch API...');
+  logger.debug('[Geocoder] Querying NYC GeoSearch API...');
   const geoSearchResult = await queryNYCGeoSearch(input);
 
   if (geoSearchResult.success && geoSearchResult.location) {
@@ -715,7 +716,7 @@ export async function geocodeNYCLocation(input: string): Promise<GeocoderResult>
 
   // 3. If API failed but we detected an intersection, try a more specific query
   if (crossStreets && !geoSearchResult.success) {
-    console.log('[Geocoder] Trying intersection-specific query...');
+    logger.debug('[Geocoder] Trying intersection-specific query...');
     const intersectionResult = await queryNYCIntersection(
       crossStreets.street1,
       crossStreets.street2
@@ -740,7 +741,7 @@ function fallbackGeocode(
   locationType: NYCLocation['locationType'],
   geoSearchResult: GeocoderResult
 ): GeocoderResult {
-  console.log('[Geocoder] Falling back to pattern matching...');
+  logger.debug('[Geocoder] Falling back to pattern matching...');
 
   if (crossStreets) {
     return {
@@ -860,7 +861,7 @@ export function parseGeoSearchFeatures(data: unknown): GeoSearchFeature[] {
  * No API key required!
  */
 export async function queryNYCGeoSearch(query: string): Promise<GeocoderResult> {
-  console.log(`[NYC GeoSearch] Querying: "${query}"`);
+  logger.debug(`[NYC GeoSearch] Querying: "${query}"`);
 
   try {
     const url = `https://geosearch.planninglabs.nyc/v2/search?text=${encodeURIComponent(query)}`;
@@ -870,7 +871,7 @@ export async function queryNYCGeoSearch(query: string): Promise<GeocoderResult> 
     });
 
     if (features.length === 0) {
-      console.log('[NYC GeoSearch] No results found');
+      logger.debug('[NYC GeoSearch] No results found');
       return {
         success: false,
         error: 'No results found for this location',
@@ -919,8 +920,8 @@ export async function queryNYCGeoSearch(query: string): Promise<GeocoderResult> 
       };
     });
 
-    console.log(`[NYC GeoSearch] Found ${results.length} result(s)`);
-    console.log(`[NYC GeoSearch] Top result: "${results[0].formattedAddress}" (${results[0].latitude}, ${results[0].longitude})`);
+    logger.debug(`[NYC GeoSearch] Found ${results.length} result(s)`);
+    logger.debug(`[NYC GeoSearch] Top result: "${results[0].formattedAddress}" (${results[0].latitude}, ${results[0].longitude})`);
 
     return {
       success: true,
@@ -928,7 +929,7 @@ export async function queryNYCGeoSearch(query: string): Promise<GeocoderResult> 
       alternatives: results.slice(1),
     };
   } catch (error) {
-    console.error('[NYC GeoSearch] Error:', error);
+    logger.debug('[NYC GeoSearch] Error:', error);
     return {
       success: false,
       error: error instanceof Error ? error.message : 'NYC GeoSearch API error: Unknown error',
@@ -954,7 +955,7 @@ export async function queryNYCIntersection(street1: string, street2: string, bor
  * Autocomplete search for partial addresses
  */
 export async function queryNYCAutocomplete(partialQuery: string): Promise<GeocoderResult> {
-  console.log(`[NYC GeoSearch] Autocomplete: "${partialQuery}"`);
+  logger.debug(`[NYC GeoSearch] Autocomplete: "${partialQuery}"`);
 
   try {
     const url = `https://geosearch.planninglabs.nyc/v2/autocomplete?text=${encodeURIComponent(partialQuery)}`;

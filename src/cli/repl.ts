@@ -2,6 +2,7 @@ import { createInterface } from 'node:readline';
 import type { ConversationManager } from '../conversation/manager.js';
 import { routeCliCommand } from '../conversation/commands.js';
 import { promptLabel } from '../conversation/prompt-label.js';
+import { withProgress, progressLabelForMessage } from '../utils/progress.js';
 
 export type ReplManager = Pick<
   ConversationManager,
@@ -94,7 +95,10 @@ export async function runRepl({
           continue;
         }
 
-        const response = await manager.processMessage(trimmed);
+        const progressLabel = progressLabelForMessage(manager.getState(), trimmed);
+        const response = progressLabel
+          ? await withProgress(progressLabel, () => manager.processMessage(trimmed), { stream: errorOutput })
+          : await manager.processMessage(trimmed);
         if (shuttingDown) break;
         writeOut('\n' + response);
       } catch (error) {

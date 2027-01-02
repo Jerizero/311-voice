@@ -289,6 +289,12 @@ export class ConversationManager {
   }
 
   private async classifyAndStart(userMessage: string): Promise<string> {
+    const lower = userMessage.toLowerCase().trim();
+    if (lower === 'cancel' || lower === 'nevermind' || lower === 'never mind') {
+      this.reset();
+      return 'Okay, cancelled. What would you like to do?';
+    }
+
     const prompt = buildClassificationPrompt(userMessage, this.state.messages);
     const responseText = await this.generate(prompt);
 
@@ -934,7 +940,7 @@ export class ConversationManager {
       return 'No filed complaints to track yet. File one and paste its SR number, then check back.';
     }
 
-    const lines: string[] = ['Checking NYC Open Data...\n'];
+    const lines: string[] = [];
     for (const c of filed) {
       const template = getTemplate(c.type);
       const label = `#${c.id} ${template.displayName}${c.confirmationNumber ? ` (SR ${c.confirmationNumber})` : ''}`;

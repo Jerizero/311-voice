@@ -1,6 +1,7 @@
 import type { ConversationState } from '../complaints/types.js';
 import { ConversationManager, parseDraftCommand } from './manager.js';
 import { promptLabel } from './prompt-label.js';
+import { withProgress } from '../utils/progress.js';
 
 export interface CommandResult {
   handled: boolean;
@@ -71,7 +72,12 @@ export async function routeCliCommand(
       : 'Usage: unlink <id> (e.g. "unlink 1"). Type "history" to see complaint IDs.';
     return { handled: true, output };
   }
-  if (cmd === 'track') return { handled: true, output: await manager.trackComplaints() };
+  if (cmd === 'track') {
+    return {
+      handled: true,
+      output: await withProgress('Checking NYC Open Data...', () => manager.trackComplaints()),
+    };
+  }
   if (draftCmd && !isEditForCurrent) {
     if (draftCmd.type === 'usage') return { handled: true, output: draftCmd.message };
     if (draftCmd.type === 'resume') return { handled: true, output: await manager.resumeDraft(draftCmd.id) };

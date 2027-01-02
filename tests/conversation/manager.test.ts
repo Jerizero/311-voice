@@ -733,6 +733,54 @@ describe('ConversationManager', () => {
     assert.ok(!goodType.toLowerCase().includes('no details were changed'), `got: ${goodType}`);
   });
 
+  it('trackComplaints omits buffered Checking NYC Open Data header while keeping status lines', async () => {
+    const saved = createComplaint('snow-ice', { address: '123 Main Street', locationType: 'sidewalk' });
+    updateComplaint(saved.id!, {
+      status: 'submitted',
+      confirmationNumber: '311-00000042',
+      nycUniqueKey: '60000001',
+    });
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify([
+          {
+            unique_key: '60000001',
+            created_date: '2026-01-15T12:00:00.000',
+            complaint_type: 'Snow or Ice',
+            status: 'In Progress',
+            resolution_description: 'Assigned to DSNY crew.',
+          },
+        ]),
+        { status: 200 },
+      )) as typeof fetch;
+
+    try {
+      const mgr = new ConversationManager(undefined, false, mockGenerate([]));
+      const output = await mgr.trackComplaints();
+      assert.ok(!output.includes('Checking NYC Open Data...'), `unexpected buffered header: ${output}`);
+      assert.ok(output.startsWith(`#${saved.id} `), `expected status line first, got: ${output}`);
+      assert.ok(output.includes('SR 311-00000042'));
+      assert.ok(output.includes('In Progress'));
+      assert.ok(output.includes('Assigned to DSNY crew.'));
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('handles cancel and nevermind locally when no complaint is active', async () => {
+    let llmCalls = 0;
+    const mgr = new ConversationManager(undefined, false, async () => {
+      llmCalls += 1;
+      throw new Error('LLM should not be called for local cancel');
+    });
+    for (const input of ['cancel', '  nevermind  ', 'never mind']) {
+      assert.equal(await mgr.processMessage(input), 'Okay, cancelled. What would you like to do?');
+    }
+    assert.equal(llmCalls, 0);
+  });
+
   it('rejects unknown complaintType without mutating state or crashing promptLabel', async () => {
     const gen = mockGenerate([
       JSON.stringify({
@@ -1385,7 +1433,7 @@ describe('ConversationManager', () => {
     try {
       const mgr = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_TRACK, CLASSIFY_HISTORY]));
       const trackOut = await mgr.processMessage('did NYC update my snow complaint?');
-      assert.ok(trackOut.includes('Checking NYC Open Data') && trackOut.includes('Closed'), trackOut);
+      assert.ok(trackOut.includes('SR 311-90000001') && trackOut.includes('Closed'), trackOut);
       assert.equal(mgr.getState().currentComplaint, null);
 
       const historyOut = await mgr.processMessage('list my saved complaints');
