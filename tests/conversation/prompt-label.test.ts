@@ -62,10 +62,10 @@ describe('promptLabel with a real conversation', () => {
     process.env.GEO_OFFLINE = '1';
     const { setupTestDb, teardownTestDb } = await import('../helpers/db-setup.js');
     const { ConversationManager } = await import('../../src/conversation/manager.js');
-    const { mockGenerate, CLASSIFY_SNOW_ICE_PARTIAL, FOLLOW_UP_LOCATION } = await import('../helpers/mock-generate.js');
+    const { mockGenerate, CLASSIFY_SNOW_ICE_PARTIAL } = await import('../helpers/mock-generate.js');
     setupTestDb();
     try {
-      const mgr = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL, FOLLOW_UP_LOCATION]));
+      const mgr = new ConversationManager(undefined, false, mockGenerate([CLASSIFY_SNOW_ICE_PARTIAL]));
       assert.equal(promptLabel(mgr.getState()), '> ');
       await mgr.processMessage('there is ice on the sidewalk');
       assert.equal(promptLabel(mgr.getState()), 'Snow or Ice on Sidewalk> ');
